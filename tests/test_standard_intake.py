@@ -311,6 +311,16 @@ class WriteEditTests(IntakeCase):
             {"item": "`Fixture.triple_two`", "why": "it is no test of the definition"}]})
         self.assertEqual((r["kind"], r["verdict"], r["checked"]), ("review", "accept", CHECKED))
 
+    def test_a_test_registered_first_may_leave_the_text(self):
+        without = V1.replace("- `Fixture.triple_two` — its value at 2\n", "- Fixture documentation, §2.\n")
+        out = self.process(write(1, A), edit(2, B, VER1, without, note="cites §2"))
+        self.assertIn("Fixture.triple_two", self.last(out))
+        # Once the page lists it under Tests, a line before the edit in the same comment, the edit goes in.
+        c = comment(3, B, "Test: Fixture.triple — Fixture.triple_two — its value at 2",
+                    f"Edit: Fixture.triple — {VER1} — {CELLS} — cites §2", "~~~review", without, "~~~")
+        test, version = self.process(c).records
+        self.assertEqual((test["kind"], version["standard"]["parent"]), ("test", VER1))
+
     def test_an_edit_says_what_it_changes(self):
         self.process(write(1, A))
         out = self.process(comment(2, A, f"Edit: Fixture.triple — {VER1} — {CELLS}", "~~~review", V2, "~~~"))

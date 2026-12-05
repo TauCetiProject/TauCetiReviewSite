@@ -431,7 +431,7 @@ def ours(cmd: Command, by: dict, maintainer: bool, at: str, origin: dict, ctx: C
             return None, "a restore says why: give a note"
         text = next(x["text"] for x in versions if standard.version_of(x["text"]) == earlier)
         s = {"parent": full, "restores": earlier, "note": f["note"]}
-        problems += standard.check(text, exists=exists)
+        problems += standard.check(text, exists=exists, budget=False)
     elif cmd.block is None:
         return None, "; ".join(problems + [TEXT])
     elif cmd.keyword == "Write":
@@ -440,7 +440,10 @@ def ours(cmd: Command, by: dict, maintainer: bool, at: str, origin: dict, ctx: C
     else:
         text = cmd.block
         s = {"parent": full, "note": f["note"], "dropped": [{"item": item, "why": why} for item, why in cmd.dropped]}
-        problems += standard.check(text, parent=now["text"], dropped=cmd.dropped, exists=exists, note=f["note"])
+        listed = {(r.get("test") or {}).get("name") for r in mine
+                  if r.get("kind") == "test" and intake.current_state(ctx, r) != "withdrawn"}
+        problems += standard.check(text, parent=now["text"], dropped=cmd.dropped, exists=exists, note=f["note"],
+                                   listed=listed)
     if problems:
         return None, "; ".join(problems)
     if cmd.keyword != "Approve" and changed(ds, decl):
