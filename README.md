@@ -220,8 +220,23 @@ the Named page says whether AI agents' reviews count.
 
 The tools are pinned: evidence-core `v0.16.1`, evidence-store `v0.7.2` (`requirements.txt`), the
 extractor's 0.13 series (`data/settings.json`; from the fork `CBirkbeck/extractor`, whose 0.13.2 prints
-binders with their types and 0.13.3 a structure's parents, until LeanTrustBuilders/extractor has them).
-The store imports no other store.
+binders with their types and 0.13.3 a structure's parents, until LeanTrustBuilders/extractor has them;
+the Dataset workflow needs 0.13.5, which extracts the parts on runners of their own). The store imports no
+other store.
+
+**The dataset is extracted in parallel** (since 2026-12-01). [Dataset](.github/workflows/dataset.yml)
+has three jobs. `plan` takes the commit, says whether its dataset is owed (when it is published and not
+`replace`d, nothing else runs and the run succeeds) and chooses the extractor release, once, for every job.
+`part`, eight jobs at once, each fetches Tau Ceti's and Mathlib's caches and extracts one of the eight parts
+the library is cut into (`--only-part`), and uploads its files with the list of the modules that did not
+build on its runner. `merge` merges them into the dataset (`--merge-parts`, from Tau Ceti's sources alone:
+no caches, no Lean, and part 0's list), then adds the attributes and the statements as the docs show them,
+checks the signatures, adds the roadmaps and publishes, as before. The extractor merges only parts cut and
+extracted as it would have done it itself, all of them, so what goes wrong in between fails the run instead
+of changing the dataset, which is byte for byte the one a single runner writes. On one runner the parts ran
+one after another: the extraction took 2 h 14 min of a run of 3 h 28 min on 2026-12-01. A dry run
+(`dry_run`, or any run off `main`) publishes nothing, neither a release nor an issue: its dataset is an
+artifact of the run, to compare with the one published for the same commit.
 
 **The standard review in the store.** It takes no new record kind: its records are the store's
 `ltb-evidence/2` reviews and comments, with one more field, `standard`, whose `spec` is
