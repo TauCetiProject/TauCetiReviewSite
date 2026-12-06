@@ -642,6 +642,34 @@ class SummaryTests(StandardTests):
         s = standard.summary([seen(tick, applies=False), seen(held(3, "M"))])
         self.assertEqual((s["current"], s["approvers"], s["earlier"]), (True, [], 1))
 
+    def test_a_text_keeps_to_its_budget(self):
+        def says(n: int) -> str:
+            return "## What it says\n" + " ".join(["word"] * n)
+        self.assertEqual(standard.check(review(says(standard.WORDS - 1), refs(REFERENCE), SUBTLE)), [])
+        self.assertNamed(standard.check(review(says(standard.WORDS), refs(REFERENCE), SUBTLE)), "351 words")
+        # A link counts by its text, an address not at all, and TeX or a dash is no word.
+        link = "[Stacks, Tag 00DR](https://stacks.math.columbia.edu/tag/00DR) https://example.org $=$ —"
+        self.assertEqual(standard.words(link), 3)
+        many = [f"- Source {k}." for k in range(standard.BULLETS + 1)]
+        self.assertNamed(standard.check(review(SAYS, refs(*many), SUBTLE)), "9 bullets")
+        # An edit of a text over its budget may keep it there, or cut it down, but not add to it.
+        long = review(says(standard.WORDS + 10), refs(REFERENCE), SUBTLE)
+        self.assertEqual(standard.check(long.replace("word", "term", 1), parent=long, note="n"), [])
+        self.assertEqual(standard.check(review(says(standard.WORDS + 5), refs(REFERENCE), SUBTLE), parent=long,
+                                        note="shorter"), [])
+        problems = standard.check(review(says(standard.WORDS + 11), refs(REFERENCE), SUBTLE), parent=long, note="n")
+        self.assertNamed(problems, "its parent had 361", "cuts it down")
+        # A restore, which puts back a text that was once current, is not held to it.
+        self.assertEqual(standard.check(long, budget=False), [])
+
+    def test_a_test_the_page_lists_may_go(self):
+        edit = review(SAYS, refs(REFERENCE, CHECK), SUBTLE)  # without the test
+        self.assertNamed(standard.check(edit, parent=GOOD, note="n"), "Fixture.triple_two")
+        self.assertEqual(standard.check(edit, parent=GOOD, note="n", listed={"Fixture.triple_two"}), [])
+        # A Check, which has no name the page could list, still needs its line.
+        edit = review(SAYS, refs(REFERENCE, TEST), SUBTLE)
+        self.assertNamed(standard.check(edit, parent=GOOD, note="n", listed={"test_two"}), "test_two")
+
     def test_people_are_never_approvers(self):
         mine = wrote(4, "A", V1)
         people = [made(1, PERSON, text=V1, standard={"spec": standard.SPEC}),  # an accept that carries the same text
