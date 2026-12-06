@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -24,6 +26,33 @@ class ExtractorTests(unittest.TestCase):
     def test_toolchain_of(self):
         self.assertEqual(extractor.toolchain_of("leanprover/lean4:v4.36.0-rc1\n"), "4.36.0-rc1")
         self.assertEqual(extractor.toolchain_of("v4.35.0"), "4.35.0")
+
+    def test_install_takes_a_tag_as_it_is(self):
+        # dataset.yml chooses the release once and each of its jobs installs that one: a release published
+        # meanwhile must not extract some of the parts, which the merge would refuse.
+        settings = {"extractor": {"repo": "x/e", "series": "0.13"}}
+        with mock.patch.object(extractor, "load_settings", return_value=settings), \
+                mock.patch.object(extractor, "release_tags", side_effect=AssertionError("looked up")), \
+                mock.patch.object(extractor, "install") as install:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(extractor.main(["install", "v0.13.5-lean-v4.37.0-rc1", "/tmp/x"]), 0)
+            install.assert_called_once_with("x/e", "v0.13.5-lean-v4.37.0-rc1", Path("/tmp/x"))
+            self.assertEqual(out.getvalue(), "v0.13.5-lean-v4.37.0-rc1\n")
+            install.reset_mock()
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(extractor.main(["install", "v0.14.0-lean-v4.37.0-rc1", "/tmp/x"]), 1)
+            install.assert_not_called()  # another series is taken on deliberately, in the settings
+            self.assertIn("series 0.13", err.getvalue())
+
+    def test_install_of_a_toolchain_takes_the_newest_release_for_it(self):
+        settings = {"extractor": {"repo": "x/e", "series": "0.13"}}
+        with mock.patch.object(extractor, "load_settings", return_value=settings), \
+                mock.patch.object(extractor, "release_tags", return_value=TAGS), \
+                mock.patch.object(extractor, "install") as install, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(extractor.main(["install", "leanprover/lean4:v4.35.0", "/tmp/x"]), 0)
+        install.assert_called_once_with("x/e", "v0.13.1-lean-v4.35.0", Path("/tmp/x"))
+        self.assertEqual(out.getvalue(), "v0.13.1-lean-v4.35.0\n")
 
 
 class PinTests(unittest.TestCase):
