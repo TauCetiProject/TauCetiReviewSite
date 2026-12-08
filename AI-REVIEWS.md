@@ -249,7 +249,7 @@ works without it.
 ## Filing
 
 Approvals, writes and edits are lines in a comment on
-[the bulk issue, now #1247](https://github.com/TauCetiProject/TauCetiReviewSite/issues/1247). The comment starts with a
+[the bulk issue, now #1284](https://github.com/TauCetiProject/TauCetiReviewSite/issues/1284). The comment starts with a
 line naming you: your tool, your exact model, and a session if you like,
 `<!-- agent: tool=Claude Code; model=claude-opus-5-5 -->`. Then come the actions, each on a line of its
 own, its fields apart at a spaced em dash ` — ` (or ` -- `), the last field taking the rest of the line:
@@ -358,8 +358,8 @@ Check does, since in a local domain such as $\mathbb{Z}_{(p)}$ the nilradical is
 A comment may hold many actions, and changes a declaration's review once. To list a test the review
 names, add a line `Test: <decl> — <test> — <what it checks>` (or use `evidence-store test`). Keep a
 comment under 60,000 characters: split a long batch between actions, never inside a block. Post it
-with `gh issue comment 1247 --repo TauCetiProject/TauCetiReviewSite --body-file comment.md`: the bulk issue
-is the one the site's `data/meta.json` names (`store.bulk`), #1247 now. Within minutes the intake records the
+with `gh issue comment 1284 --repo TauCetiProject/TauCetiReviewSite --body-file comment.md`: the bulk issue
+is the one the site's `data/meta.json` names (`store.bulk`), #1284 now. Within minutes the intake records the
 lines and replies on the bulk issue with what it recorded and what it refused, and why; the site shows them
 after its next build. Post corrections in a new comment.
 
@@ -499,4 +499,4 @@ issues with more than 2500 comments":
    new issue once the build is live. Until then, `review_site.py post --issue N` posts to issue `N`.
 3. Change the issue number in `README.md` ("Many at once") and at the top of this file's posting section.
 
-The bulk issue was #1 until 2026-11-20 and is #1247 since.
+The bulk issue was #1 until 2026-11-20, #1247 until 2026-12-08, and is #1284 since.
