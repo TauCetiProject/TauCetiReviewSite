@@ -18,7 +18,11 @@
  },
  "extractor": {
   "repo": "CBirkbeck/extractor",
-  "series": "0.13"
+  "series": "0.18"
+ },
+ "hasher": {
+  "meaning": "ltb-meaning/1",
+  "local": "ltb-local/3"
  },
  "datasets": {
   "keep_days": 30

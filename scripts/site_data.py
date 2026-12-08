@@ -155,10 +155,33 @@ class Inputs:
     commit_date: str = ""
 
 
+class HasherMismatch(ValueError):
+    """The dataset's hashes are not those the store's records are keyed by."""
+
+
+def check_hasher(ds: Dataset, settings: dict) -> None:
+    """Refuses a dataset whose meaning or local hasher is not the store's (`hasher` in the settings). Keys of two
+    hashers are incomparable (S1): against such a dataset every record would read `incomparable`, and every
+    declaration reviewed would show as reviewed only on an earlier version. So when the extractor moves to a new rule
+    (`ltb-meaning/2`, from trust-extract 0.15.0), the site stays on its last build until the store is re-keyed
+    (scripts/rekey.py, which moves the setting). Settings without `hasher` check nothing."""
+    want = settings.get("hasher")
+    if not want:
+        return
+    have = {k: ds.hasher.get(k, "") for k in ("meaning", "local")}
+    if have != {k: want.get(k, "") for k in ("meaning", "local")}:
+        raise HasherMismatch(
+            f"the dataset of {ds.commit[:12]} is hashed by {have['meaning']}/{have['local']}, but the store's records "
+            f"are keyed by {want.get('meaning')}/{want.get('local')} (data/settings.json `hasher`): re-key the store "
+            f"first (scripts/rekey.py), or build from a dataset of the store's hasher")
+
+
 def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, settings: dict) -> Inputs:
     """The dataset, the store and the stores it imports (fetched into ``imports`` by
-    `evidence-store fetch-imports`), resolved by evidence-core."""
+    `evidence-store fetch-imports`), resolved by evidence-core. A dataset of another hasher than the store's is
+    refused (`check_hasher`)."""
     ds = CompactDataset.load(dataset)
+    check_hasher(ds, settings)
     st = Store.load(store)
     if imports is not None and st.imports:
         imp = with_imports(st, imports)

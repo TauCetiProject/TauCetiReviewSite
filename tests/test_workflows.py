@@ -194,7 +194,7 @@ class IntakeTests(unittest.TestCase):
         action = yaml.safe_load((ACTIONS / "intake" / "action.yml").read_text(encoding="utf-8"))
         self.assertEqual(action["runs"]["using"], "composite")
         self.assertEqual(action["inputs"]["sweep"]["default"], "--sweep-days 14")
-        self.assertEqual(intake_step(load("evidence-intake.yml")["jobs"]["intake"])["with"]["ref"], "v0.7.2")
+        self.assertEqual(intake_step(load("evidence-intake.yml")["jobs"]["intake"])["with"]["ref"], "v0.11.0")
         named = {s.get("name"): s for s in action["runs"]["steps"]}
         self.assertEqual(named["evidence-store"]["run"],
                          'pip install -q "git+https://github.com/LeanTrustBuilders/evidence-store@${{ inputs.ref }}"')

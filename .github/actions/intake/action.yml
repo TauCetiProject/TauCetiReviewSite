@@ -1,4 +1,4 @@
-# evidence-store's intake action (LeanTrustBuilders/evidence-store/intake, at v0.7.2) with three changes, all
+# evidence-store's intake action (LeanTrustBuilders/evidence-store/intake, at v0.11.0, unchanged since v0.7.2) with three changes, all
 # through scripts/evidence_intake.py, which says why. What else it reads is the `sweep` input: `--sweep-open`
 # reads the event's own issue and the evidence issues still open, and finishes those an earlier run left
 # undone; `--sweep-days 14` is evidence-store's own. It replies issue by issue, so that a reply GitHub
@@ -23,7 +23,7 @@ inputs:
     default: ''
   ref:
     description: The revision of evidence-store to run.
-    default: v0.7.2
+    default: v0.11.0
 runs:
   using: composite
   steps:

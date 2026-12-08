@@ -211,17 +211,31 @@ the Named page says whether AI agents' reviews count.
 
 | workflow | when | what |
 |---|---|---|
-| [Follow Tau Ceti](.github/workflows/follow.yml) | every 20 minutes, going on only when new docs have gone live (a few times a day); and by Voyager, when the site is behind at the time of a post | pins the commit Tau Ceti's published API docs show, its `docgen` branch, where Voyager's window also ends, or the newest before it that the extractor's 0.13 series can read and its cache has built (`scripts/pin.py`), so that the site has every declaration Voyager can announce and link to it, and shows what the docs show; when that moves, extracts its dataset as the release `dataset-<commit12>` ([Dataset](.github/workflows/dataset.yml)); records Voyager's announcements; deletes datasets nobody needs (`scripts/prune.py`); rebuilds the site |
+| [Follow Tau Ceti](.github/workflows/follow.yml) | every 20 minutes, going on only when new docs have gone live (a few times a day); and by Voyager, when the site is behind at the time of a post | pins the commit Tau Ceti's published API docs show, its `docgen` branch, where Voyager's window also ends, or the newest before it that the extractor's 0.18 series can read and its cache has built (`scripts/pin.py`), so that the site has every declaration Voyager can announce and link to it, and shows what the docs show; when that moves, extracts its dataset as the release `dataset-<commit12>` ([Dataset](.github/workflows/dataset.yml)); records Voyager's announcements; deletes datasets nobody needs (`scripts/prune.py`); rebuilds the site |
 | [Voyager](.github/workflows/voyager.yml) | 04:15 and 16:15 UTC | reads Voyager's topic on the Lean Zulip (secrets `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY`; read only) into `data/voyager.jsonl`, and records a `named` record for each announcement whose declaration the pinned dataset has (`scripts/voyager.py`) |
 | [Evidence intake](.github/workflows/evidence-intake.yml), [Evidence check](.github/workflows/evidence-check.yml) | on every issue event; on every change to `evidence/` | evidence-store's, through our copy of its action (`.github/actions/intake`, `scripts/evidence_intake.py`), which reads the bulk issue our way (`scripts/standard_intake.py`): records from forms, comments and the bulk issue, the standard review's approvals, writes and edits among them; the check that the store only grows, and that a push adds only its author's records |
 | [Label answers](.github/workflows/label.yml) | on every new issue | gives an answer that came without its form's label (filed from the page, or by `evidence-store submit`, under an account that cannot label) that label, from its title and fields, then runs intake on it (`scripts/label_issue.py`) |
 | [Pages](.github/workflows/pages.yml) | after any of these | runs the tests, builds the site (`scripts/build_site.py`), checks it in a browser, and publishes it from `main` |
 | [Tests](.github/workflows/tests.yml) | on every change to a workflow or a test | runs the unit tests, which Pages runs only when the site or the store changes; among them, that every call of a workflow grants the permissions the called workflow asks for, without which GitHub refuses to start the run |
 
-The tools are pinned: evidence-core `v0.16.1`, evidence-store `v0.7.2` (`requirements.txt`), the
-extractor's 0.13 series (`data/settings.json`; from the fork `CBirkbeck/extractor`, whose 0.13.2 prints
-binders with their types and 0.13.3 a structure's parents, until LeanTrustBuilders/extractor has them).
-The store imports no other store.
+The tools are pinned: evidence-core `v0.20.0`, evidence-store `v0.11.0` (`requirements.txt`, and the
+`ref` of the intake, label and check workflows), the extractor's 0.18 series (`data/settings.json`; from
+the fork `CBirkbeck/extractor`, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0 with two changes
+proposed upstream: signatures that print binders with their types and a structure's parents,
+LeanTrustBuilders/extractor#1, and extraction part by part, `--only-part` and `--merge-parts`, #2; until
+LeanTrustBuilders/extractor has them). The store imports no other store.
+
+**The hasher.** From 0.15.0 the extractor hashes by the rule `ltb-meaning/2` (S1 version 3), which erases the
+tactics that fill arguments by default, so that a Lean update rewriting `String` no longer makes stale whatever
+rests on a structure with a default proof; keys of `ltb-meaning/1` cannot be compared with it. `hasher` in
+`data/settings.json` names the hasher the store's records are keyed by, and the build refuses a dataset of
+another (`scripts/site_data.py`, `check_hasher`): the site then stays as last published. The move re-keys the
+store once, by hand, with `scripts/rekey.py`: each record that the old rule finds current or renamed at a commit
+extracted under both rules takes the new rule's hashes of the same declaration there, which are exactly its
+hashes at its own commit; the others keep their keys and read as made with another hasher, as they applied to
+nothing before. It rewrites those records and their ids (the one exception to an append-only store, S3), so
+the Evidence check fails on its pull request by design, and writes the map of old ids to new for the answerer's
+and the fixer's state (`rekey.py translate`).
 
 **The standard review in the store.** It takes no new record kind: its records are the store's
 `ltb-evidence/2` reviews and comments, with one more field, `standard`, whose `spec` is
@@ -284,12 +298,13 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
 
 - `evidence/`: the store (`store.json`, `records/*.jsonl`).
 - `data/settings.json`: the pin, the library, the packages outside it the site also asks about
-  (`review_outside`: Mathlib), the extractor series, dataset retention, Voyager's topic, signing in
+  (`review_outside`: Mathlib), the extractor series, the hasher the store is keyed by, dataset retention, Voyager's topic, signing in
   (`signin`), and the names this repository had before (`formerly`): a repository moved keeps its issues
   and comments, the records made before name them under the old name, and intake, the answerer and the
   fixer find them under either (`scripts/common.py`, `origin_key`), so that none is recorded twice.
 - `data/voyager.jsonl`: every announcement Voyager has made.
-- `scripts/`: `pin.py`, `extractor.py`, `prune.py`, `voyager.py`, `label_issue.py`; `site_data.py`
+- `scripts/`: `pin.py`, `extractor.py`, `prune.py`, `voyager.py`, `label_issue.py`, `rekey.py` (the move of the
+  store to a new hasher, run by hand); `site_data.py`
   (everything a page shows, from evidence-core) and `build_site.py` (writes `_site/`), with `compact.py`
   (the dataset as the build holds it, a row and a file at a time: evidence-core's own way took 17.9 GB);
   `standard.py` (the standard review: its three parts, its version, the check an edit must pass, the

@@ -168,7 +168,7 @@ it is $0$ and one where it is not, so `nilradical` and `sInf` mean here what the
   [TauCetiRoadmap](https://github.com/TauCetiProject/TauCetiRoadmap).
 - To file a no, [evidence-store](https://github.com/LeanTrustBuilders/evidence-store) at the version
   this repository pins (`requirements.txt`), e.g.
-  `uvx --from "git+https://github.com/LeanTrustBuilders/evidence-store@v0.7.2" evidence-store …`.
+  `uvx --from "git+https://github.com/LeanTrustBuilders/evidence-store@v0.11.0" evidence-store …`.
 
 Nothing else. [mathlib-quality](https://github.com/CBirkbeck/mathlib-quality) 0.82.0 and later has
 `scripts/review_site.py`, which reads and posts standard reviews for you (below), but every step here
