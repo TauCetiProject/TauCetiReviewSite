@@ -26,23 +26,35 @@ class SiteTooLarge(RuntimeError):
     pass
 
 
+#: The files the build gzips (`write_packed`), as paths under data/ (a directory ends with `/`): meta.json lists them
+#: (`packed`), and web/data.js asks for each at `<path>.gz`.
+PACKED = ("m/", "u/", "nodes/", "names/", "search.json", "titles.json")
+
+
 def write(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 def write_packed(path: Path, data) -> Path:
-    """A module's file, gzipped at `<path>.gz` (web/data.js unpacks it): GitHub Pages serves at most 1 GB. Built
-    from the dataset of 5b5d5152e4ad (2026-11-24) with the library's module files (data/m/) as plain JSON, the
-    site was 1145 MB, 693 MB of it those files; gzipped they are 170 MB, and the site 622 MB. The files of the
-    modules outside the library (data/u/, 42 MB plain on 2026-11-20) are a quarter of that gzipped.
+    """A file the site publishes gzipped, at `<path>.gz` (web/data.js asks for it there and unpacks it): GitHub Pages
+    serves at most 1 GB. Built from the dataset of 5b5d5152e4ad (2026-11-24) with the library's module files (data/m/)
+    as plain JSON, the site was 1145 MB, 693 MB of it those files; gzipped they are 170 MB, and the site 622 MB. The
+    files of the modules outside the library (data/u/, 42 MB plain on 2026-11-20) are a quarter of that gzipped.
 
-    Other readers fetch a module's file by its URL: mathlib-quality's scripts/review_site.py reads a declaration's
-    records, signature and lines from data/m/<n>.json, and the signatures of what it rests on outside the library
-    from data/u/<n>.json. It reads the packed file because its `get` asks for `<path>.gz` when `<path>` is not
-    there; a reader that asks only for `<path>` answers 404, as that helper did for three hours on 2026-11-20 when
-    data/m/ was first packed. Every other file (meta.json, names/, nodes/, standard/, modules.json and the rest)
-    stays plain JSON. The gzip carries no time, so the same data gives the same file."""
+    On 2026-12-07 it was at its budget again (949.7 MB at 361a4daea5a0, the last build that passed; 955 to 958 MB from
+    the next pin on): data/nodes/ 418 MB, data/names/ 62 MB, titles.json 51 MB and search.json 41 MB of it were plain
+    JSON. Those are packed too (`PACKED`): gzipped, measured on that build, they are 69, 17, 11 and 5 MB, 103 MB of
+    572, and the site about 480 MB. It had grown about 24 MB a day the week before.
+
+    Other readers fetch a file by its URL: mathlib-quality's scripts/review_site.py reads a declaration's names/ and
+    nodes/ rows, its records, signature and lines from data/m/<n>.json, and the signatures of what it rests on outside
+    the library from data/u/<n>.json. It reads the packed file because its `get` asks for `<path>.gz` when `<path>` is
+    not there; a reader that asks only for `<path>` answers 404, as that helper did for three hours on 2026-11-20 when
+    data/m/ was first packed, and the website's copy of the app (TauCetiProject/TauCetiWebsite, review/web/data.js)
+    did on 2026-11-24. The standard reviews (standard/) stay plain JSON, as AI agents read them by their address
+    (AI-REVIEWS.md, the page's copy instructions); so do meta.json and the rest. The gzip carries no time, so the same
+    data gives the same file."""
     path = path.with_name(path.name + ".gz")
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -61,9 +73,9 @@ def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | 
         shutil.copytree(web, out)
     data = out / "data"
     for k, rows in site.node_shards():
-        write(data / "nodes" / f"{k}.json", rows)
+        write_packed(data / "nodes" / f"{k}.json", rows)
     for k, rows in site.name_shards().items():
-        write(data / "names" / f"{k}.json", rows)
+        write_packed(data / "names" / f"{k}.json", rows)
     for k, reviews in site.standard_shards().items():
         write(data / "standard" / f"{k}.json", reviews)
     for mi in range(site.project_modules):
@@ -72,14 +84,14 @@ def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | 
         write_packed(data / "u" / f"{mi}.json", site.outside_module_file(mi))
     write(data / "modules.json", site.modules)
     names, titles = site.search()
-    write(data / "search.json", names)
-    write(data / "titles.json", titles)
+    write_packed(data / "search.json", names)
+    write_packed(data / "titles.json", titles)
     write(data / "named.json", site.named_rows())
     write(data / "upstream.json", site.upstream())
     write(data / "activity.json", site.activity())
     write(data / "reviewed.json", site.reviewed_rows())
     counts = site.counts()
-    write(data / "meta.json", site.meta(counts))
+    write(data / "meta.json", {**site.meta(counts), "packed": list(PACKED)})
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     if size > budget_mb * 2 ** 20:
         raise SiteTooLarge(f"the site is {size / 2 ** 20:.0f} MB, over its budget of {budget_mb} MB")
