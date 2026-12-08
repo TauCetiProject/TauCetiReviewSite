@@ -28,7 +28,7 @@ class SettingsTests(unittest.TestCase):
         s = common.load_settings()
         self.assertEqual(s["repo"], "TauCetiProject/TauCetiReviewSite")
         self.assertEqual(s["formerly"], ["CBirkbeck/tauceti-reviewed-by-test"])  # its name before the move
-        self.assertEqual(s["bulk_issue"], 1247)
+        self.assertEqual(s["bulk_issue"], 1284)  # #1247 until 2026-12-08, when it was full
         self.assertEqual(s["site"]["url"], "https://taucetiproject.github.io/TauCetiReviewSite/")
         self.assertEqual(s["library"]["repo"], "TauCetiProject/TauCeti")
         # The fork carries 0.13.2 (signatures with binders' types) until LeanTrustBuilders/extractor does.

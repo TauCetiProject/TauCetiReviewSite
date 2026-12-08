@@ -173,8 +173,9 @@ class BuildTests(unittest.TestCase):
             return module_file(self, mi)
 
         def written(path, data):
-            steps.append(("written", int(path.name.split(".")[0])))
-            held.append(len(seen[-1].inp.sources._files))
+            if path.parent.name in ("m", "u"):  # a module's file; the other packed files are not made a module at a time
+                steps.append(("written", int(path.name.split(".")[0])))
+                held.append(len(seen[-1].inp.sources._files))
             return write_packed(path, data)
 
         with mock.patch.object(site_of, "module_file", made), mock.patch.object(site_data, "Site", site), \
