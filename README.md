@@ -224,7 +224,7 @@ the Named page says whether AI agents' reviews count.
 | [Voyager](.github/workflows/voyager.yml) | 04:15 and 16:15 UTC | reads Voyager's topic on the Lean Zulip (secrets `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY`; read only) into `data/voyager.jsonl`, and records a `named` record for each announcement whose declaration the pinned dataset has (`scripts/voyager.py`) |
 | [Evidence intake](.github/workflows/evidence-intake.yml), [Evidence check](.github/workflows/evidence-check.yml) | on every issue event; on every change to `evidence/` | evidence-store's, through our copy of its action (`.github/actions/intake`, `scripts/evidence_intake.py`), which reads the bulk issue our way (`scripts/standard_intake.py`): records from forms, comments and the bulk issue, the standard review's approvals, writes and edits among them; the check that the store only grows, and that a push adds only its author's records |
 | [Label answers](.github/workflows/label.yml) | on every new issue | gives an answer that came without its form's label (filed from the page, or by `evidence-store submit`, under an account that cannot label) that label, from its title and fields, then runs intake on it (`scripts/label_issue.py`) |
-| [Evidence carries](.github/workflows/evidence-carries.yml) | every six hours; after Follow's new dataset; when TauCetiBridges publishes a dataset (`repository_dispatch: bridges`) | carries the reviews a bridges dataset justifies to the current version (below), checks them as the Evidence check would, and pushes them as the store's carrier, `github-actions[bot]` |
+| [Evidence carries](.github/workflows/evidence-carries.yml) | every six hours; after Follow's new dataset; when TauCetiBridges publishes a dataset (`repository_dispatch: bridges`) | carries the reviews a bridges dataset justifies to the current version (below), checks them as the Evidence check would, and pushes them as the store's carrier, the GitHub App `tauceti-carrier` (`tauceti-carrier[bot]`; variable `CARRIER_APP_ID`, secret `CARRIER_APP_PRIVATE_KEY`, Contents read and write only) |
 | [Pages](.github/workflows/pages.yml) | after any of these | runs the tests, builds the site (`scripts/build_site.py`), checks it in a browser, and publishes it from `main` |
 | [Tests](.github/workflows/tests.yml) | on every change to a workflow or a test | runs the unit tests, which Pages runs only when the site or the store changes; among them, that every call of a workflow grants the permissions the called workflow asks for, without which GitHub refuses to start the run |
 
@@ -258,8 +258,9 @@ hashes (the facet `bridge.restored`). When that is a review's own hash, the decl
 version reviewed only where bridges prove the two versions equal, and the carrier adds a **carry** (S3): the
 review's key at the current version, citing the bridges, `defeq` when all are definitionally equal and `eq`
 otherwise. The review then counts as current, and its page says it was carried and by which bridges. The
-Evidence check refuses a carry by anyone but `carrier` (`evidence/store.json`) and one that its cited
-dataset does not justify. A definition no bridge can serve leaves the reviews above it as they were: a
+carrier is the GitHub App `tauceti-carrier`: the workflow commits and pushes with its installation token, as
+`tauceti-carrier[bot]`. The Evidence check refuses a carry by anyone but `carrier` (`evidence/store.json`) and one
+that its cited dataset does not justify. A definition no bridge can serve leaves the reviews above it as they were: a
 rewritten structure or class (no bridge can state that an old structure equals a new one), a definition
 whose arguments changed, or a goal not proved yet (an `open bridge` issue in TauCetiBridges).
 

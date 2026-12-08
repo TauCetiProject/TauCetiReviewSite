@@ -23,7 +23,7 @@ from evidence_core.store import Store, bridges_errors, check, default_config  # 
 
 ROOT = HERE.parent
 VECTORS = HERE / "fixtures" / "carries"
-CARRIER = "github-actions[bot]"
+CARRIER = "tauceti-carrier[bot]"
 
 
 def vectors() -> list[dict]:
@@ -36,7 +36,7 @@ class StoreConfigTests(unittest.TestCase):
         self.assertEqual(bridges_errors(config), [])
         self.assertEqual(config["bridges"], [{"repo": "TauCetiProject/TauCetiBridges",
                                               "datasets": {"tag": "dataset-{commit12}", "asset": "dataset.tar.gz"}}])
-        # The identity evidence-carries.yml commits as, with the workflow's own token.
+        # The bot account of the GitHub App tauceti-carrier, whose token evidence-carries.yml commits and pushes with.
         self.assertEqual(config["carrier"], {"kind": "github", "id": CARRIER})
         self.assertEqual(Store.load(ROOT / "evidence").carrier, CARRIER)
 

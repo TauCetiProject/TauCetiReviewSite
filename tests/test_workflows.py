@@ -128,6 +128,7 @@ class CarriesWorkflowTests(unittest.TestCase):
         self.assertEqual(jobs["carries"]["uses"], "./.github/workflows/evidence-carries.yml")
         self.assertEqual(jobs["carries"]["needs"], ["pin", "dataset"])
         self.assertIn("carries", jobs["site"]["needs"])  # the site is rebuilt with the carries
+        self.assertEqual(jobs["carries"]["secrets"], "inherit")  # a called workflow sees no secret it is not passed
 
     def test_carries_against_the_dataset_the_site_shows_checks_them_then_pushes(self):
         wf = load("evidence-carries.yml")
@@ -145,7 +146,21 @@ class CarriesWorkflowTests(unittest.TestCase):
         rebuild = wf["jobs"]["carry"]["steps"][-1]
         self.assertEqual(rebuild["run"], 'gh workflow run pages.yml --ref "$BRANCH"')
         self.assertEqual(rebuild["if"], "steps.carry.outputs.added == 'true' && inputs.called != true")
-        self.assertEqual(asked(wf), {"contents": 2, "actions": 2})
+        # The workflow's own token only reads and runs Pages: the store is written with the carrier App's token.
+        self.assertEqual(asked(wf), {"contents": 1, "actions": 2})
+
+    def test_the_carrier_is_the_app_and_writes_with_its_token(self):
+        wf = load("evidence-carries.yml")
+        app, checkout = wf["jobs"]["carry"]["steps"][:2]
+        # pinned by commit (v3.4.0), and asked for Contents only, which is all the App has
+        self.assertRegex(app["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")
+        self.assertEqual(app["with"], {"app-id": "${{ vars.CARRIER_APP_ID }}",
+                                       "private-key": "${{ secrets.CARRIER_APP_PRIVATE_KEY }}",
+                                       "permission-contents": "write"})
+        self.assertEqual(checkout["with"]["token"], "${{ steps.app.outputs.token }}")  # git pushes as the App
+        text = runs(wf["jobs"]["carry"])
+        self.assertIn('if [ "$login" != "$APP[bot]" ]', text)  # store.json's carrier is the App's bot account
+        self.assertNotIn("github-actions[bot]", (WORKFLOWS / "evidence-carries.yml").read_text())
 
 
 class PermissionTests(unittest.TestCase):

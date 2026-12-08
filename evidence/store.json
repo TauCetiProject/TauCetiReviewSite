@@ -26,6 +26,6 @@
  ],
  "carrier": {
   "kind": "github",
-  "id": "github-actions[bot]"
+  "id": "tauceti-carrier[bot]"
  }
 }

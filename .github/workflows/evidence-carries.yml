@@ -7,9 +7,11 @@
 # with three changes:
 # - the library's dataset is the one the site shows (scripts/dataset_commit.py), not the newest release;
 # - it starts from the tip of main and pushes with a rebase, as intake does, since intake pushes to the store too;
-# - a push with the workflow's own token starts no workflow, so it runs Pages itself once it added carries.
-# The carrier is github-actions[bot] (store.json `carrier`): the evidence check refuses a carry by anyone else, and
-# any carry its cited bridges dataset does not justify, whoever pushed it.
+# - it runs Pages itself once it added carries.
+# The carrier is the GitHub App tauceti-carrier (store.json `carrier`: its bot account, tauceti-carrier[bot]; the
+# variable CARRIER_APP_ID and the secret CARRIER_APP_PRIVATE_KEY; Contents read and write only). The carries are
+# committed and pushed with the App's installation token, so the Evidence check that the push starts sees the App
+# as their author, and refuses a carry by anyone else or one its cited bridges dataset does not justify.
 name: Evidence carries
 
 on:
@@ -25,7 +27,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read   # the store is written with the App's token, not this one
   actions: write   # to run pages.yml
 
 concurrency:
@@ -36,13 +38,20 @@ jobs:
   carry:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}   # reads the datasets, runs Pages
       BRANCH: ${{ github.event.repository.default_branch || 'main' }}
     steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          app-id: ${{ vars.CARRIER_APP_ID }}
+          private-key: ${{ secrets.CARRIER_APP_PRIVATE_KEY }}
+          permission-contents: write
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch || 'main' }}
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}   # git fetches and pushes as the carrier
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -50,9 +59,14 @@ jobs:
         run: pip install -q -r requirements.txt
       - name: Add the carries the bridges datasets justify, check them, push them
         id: carry
+        env:
+          APP: ${{ steps.app.outputs.app-slug }}
         run: |
           set -euo pipefail
           login=$(python3 -c "import json; print(json.load(open('evidence/store.json'))['carrier']['id'])")
+          if [ "$login" != "$APP[bot]" ]; then
+            echo "::error::store.json's carrier is $login, but the token is the App $APP's ($APP[bot])"; exit 1
+          fi
           id=$(gh api "users/$login" --jq .id)
           git config user.name "$login"
           git config user.email "$id+$login@users.noreply.github.com"
@@ -74,7 +88,7 @@ jobs:
             git checkout -q -B "$BRANCH" "origin/$BRANCH"
             evidence-store carries --store evidence --dataset "$RUNNER_TEMP/dataset" "${given[@]}" --write
             if [ -z "$(git status --porcelain -- evidence)" ]; then echo "added=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-            # The evidence check, before pushing: a push with the workflow's own token starts no workflow.
+            # The Evidence check, before pushing, as the push's own check will run it.
             evidence-store check --store evidence --base HEAD --author "$login" "${given[@]}"
             git add -- evidence
             git commit -q -m "Carries by the bridges of $(python3 -c "import json; print(', '.join(b['repo'] for b in json.load(open('evidence/store.json'))['bridges']))")"
@@ -83,6 +97,8 @@ jobs:
           done
           echo "::error::could not push the carries after five attempts"
           exit 1
+      # A push with an App's token, unlike one with the workflow's own, may start Pages by itself (pages.yml runs on a
+      # push that changes evidence/): if the first runs show two builds, this step can go.
       - name: Rebuild the site
         if: steps.carry.outputs.added == 'true' && inputs.called != true
         run: gh workflow run pages.yml --ref "$BRANCH"
