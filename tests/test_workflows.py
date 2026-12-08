@@ -118,6 +118,36 @@ class VoyagerWorkflowTests(unittest.TestCase):
         self.assertEqual(named["secrets"], "inherit")
 
 
+class CarriesWorkflowTests(unittest.TestCase):
+    def test_carries_on_a_schedule_on_a_new_bridges_dataset_and_after_a_new_dataset(self):
+        wf = load("evidence-carries.yml")
+        for trigger in ("schedule", "workflow_dispatch", "workflow_call"):
+            self.assertIn(trigger, wf["on"])
+        self.assertEqual(wf["on"]["repository_dispatch"], {"types": ["bridges"]})
+        jobs = load("follow.yml")["jobs"]
+        self.assertEqual(jobs["carries"]["uses"], "./.github/workflows/evidence-carries.yml")
+        self.assertEqual(jobs["carries"]["needs"], ["pin", "dataset"])
+        self.assertIn("carries", jobs["site"]["needs"])  # the site is rebuilt with the carries
+
+    def test_carries_against_the_dataset_the_site_shows_checks_them_then_pushes(self):
+        wf = load("evidence-carries.yml")
+        text = runs(wf["jobs"]["carry"])
+        self.assertIn("pip install -q -r requirements.txt", text)  # the evidence-store the rest of the site pins
+        self.assertIn("python3 scripts/dataset_commit.py", text)
+        order = [text.index(s) for s in ("evidence-store carries --store evidence --dataset", "--write",
+                                         'evidence-store check --store evidence --base HEAD --author "$login" "${given[@]}"',
+                                         'git push -q origin "HEAD:$BRANCH"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("['carrier']['id']", text)  # commits as the store's carrier
+        # each bridges repository's latest dataset, fetched once, given to both the carrier and the check
+        self.assertIn("--repo \"$repo\" --tag 'dataset-{commit12}'", text)
+        self.assertIn('"${given[@]}" --write', text)
+        rebuild = wf["jobs"]["carry"]["steps"][-1]
+        self.assertEqual(rebuild["run"], 'gh workflow run pages.yml --ref "$BRANCH"')
+        self.assertEqual(rebuild["if"], "steps.carry.outputs.added == 'true' && inputs.called != true")
+        self.assertEqual(asked(wf), {"contents": 2, "actions": 2})
+
+
 class PermissionTests(unittest.TestCase):
     def test_a_called_workflow_is_granted_what_it_asks_for(self):
         # GitHub refuses to start a run whose called workflow asks for more than the calling job grants
