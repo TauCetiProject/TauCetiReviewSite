@@ -86,7 +86,7 @@ from typing import Callable, Sequence
 
 from evidence_core import records as rec
 from evidence_core.dataset import Dataset, Decl
-from evidence_core.status import classify
+from evidence_core.status import RENAMED, classify
 from evidence_core.store import Store
 from evidence_store import cli, forms, intake
 from evidence_store.intake import Context, Outcome
@@ -373,6 +373,27 @@ def restored(version: str, versions: list[dict], name: str, full: str) -> tuple[
     return earlier, ""
 
 
+def listed(ctx: Context, ds: Dataset, mine: list[dict]) -> set[str]:
+    """The tests a declaration's page lists under Tests, among its records `mine` (`records_of`): each test not
+    withdrawn, by the name it was registered under and, for one renamed since with the same meaning, by the name the
+    page shows it under, followed as evidence-core's `Evidence.test_result` follows it. An edit may drop either from its
+    text."""
+    out = set()
+    for r in mine:
+        if r.get("kind") != "test" or intake.current_state(ctx, r) == "withdrawn":
+            continue
+        key = r.get("test") or {}
+        name = key.get("name")
+        if not name:
+            continue
+        out.add(name)
+        if name not in ds.by_name and (key.get("hashes") or {}).get("meaning"):
+            now = classify(key, ds)
+            if now.state == RENAMED:
+                out.add(now.decl.name)
+    return out
+
+
 def supersedes(mine: list[dict], by: dict) -> dict:
     """The `links` of a new accept by `by` of a declaration whose records are `mine` (`records_of`), as evidence-store's
     `record_for` sets them: it supersedes its reviewer's latest earlier accept of the declaration (`standard.order`).
@@ -440,10 +461,8 @@ def ours(cmd: Command, by: dict, maintainer: bool, at: str, origin: dict, ctx: C
     else:
         text = cmd.block
         s = {"parent": full, "note": f["note"], "dropped": [{"item": item, "why": why} for item, why in cmd.dropped]}
-        listed = {(r.get("test") or {}).get("name") for r in mine
-                  if r.get("kind") == "test" and intake.current_state(ctx, r) != "withdrawn"}
         problems += standard.check(text, parent=now["text"], dropped=cmd.dropped, exists=exists, note=f["note"],
-                                   listed=listed)
+                                   listed=listed(ctx, ds, mine))
     if problems:
         return None, "; ".join(problems)
     if cmd.keyword != "Approve" and changed(ds, decl):

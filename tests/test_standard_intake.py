@@ -492,6 +492,34 @@ class RenameTests(IntakeCase):
                                   self.TEXT.replace("None.", "It is `rfl`."), "~~~")).records
         self.assertEqual(r["standard"]["parent"], self.VER)
 
+    def test_a_test_renamed_since_it_was_registered_may_leave_the_text(self):
+        # `Fixture.triple_three`, registered at A as a test of `Fixture.triple` and of `Fixture.double`, once by its
+        # whole key and once by a key without its hasher.
+        def test(decl: str, key: dict, line: int) -> tuple[dict, list[dict]]:
+            r, = self.store.add([{
+                "schema": rec.SCHEMA, "kind": "test", "subject": rec.subject_from_decl(self.ds.by_name[decl], self.ds),
+                "at": "2026-10-30T10:00:00Z", "by": self.yes["by"], "test": key, "text": "its value at 3",
+                "origin": {"kind": "comment", "ref": f"https://github.com/o/r/issues/1#issuecomment-700/line/{line}"}}])
+            return r, Evidence.resolve(self.store.records, self.ds).tests(decl)
+        # The page follows the whole key to the test's name now, and lists it under Tests by that name, which a review
+        # gives: an edit may drop it by that name, or by the one it was registered under.
+        whole, shown = test("Fixture.triple", self.yes["subject"], 3)
+        self.assertEqual([(t["record"]["id"], t["test"]) for t in shown], [(whole["id"], self.NEW)])
+        mine = standard_intake.records_of(self.ctx, self.ds, self.ds.by_name["Fixture.triple"])
+        self.assertEqual(standard_intake.listed(self.ctx, self.ds, mine), {self.OLD, self.NEW})
+        bullet = "- `Fixture.triple_two` — its value at 2\n"
+        listing = V1.replace(bullet, f"- `{self.NEW}` — its value at 3\n")
+        self.process(write(1, A, listing))
+        r, = self.process(edit(2, B, standard.version_of(listing), V1.replace(bullet, ""), note="shorter")).records
+        self.assertEqual(r["standard"]["parent"], standard.version_of(listing))
+        # A key without its hasher, as evidence-store's form writes one, the page cannot follow, and lists by its old
+        # name: so the new name may not go as one the page keeps.
+        bare_key = {k: self.yes["subject"][k] for k in ("name", "module", "commit", "hashes")}
+        bare, shown = test("Fixture.double", bare_key, 4)
+        self.assertEqual([(t["record"]["id"], t["test"]) for t in shown], [(bare["id"], self.OLD)])
+        mine = standard_intake.records_of(self.ctx, self.ds, self.ds.by_name["Fixture.double"])
+        self.assertEqual(standard_intake.listed(self.ctx, self.ds, mine), {self.OLD})
+
     def test_a_restore_finds_it(self):
         self.written()
         edited, = self.process(comment(1, B, f"Edit: {self.NEW} — {self.VER} — {CELLS} — {NOTE}", "~~~review",

@@ -58,9 +58,9 @@ replace that review: the report names it, and HELD lists it if the run held it, 
 Nothing is written, and the exit is 1, when a result has no bundle or no check, a check no result, a check passes a
 result that this run's check fails or fails one it passes, a declaration is given twice, a bundle is at another commit
 than the dataset, the dataset lacks a declaration, or a result that its check passed is no review `standard.check`
-passes or has cells that are not each axis of the rubric once, checked or n/a. The exit is 2 on a time that is not like
-2026-11-02T09:30:00Z, a file that cannot be read, or a TAUCETI that is no directory or a checkout at another commit than
-the dataset's.
+passes, its budget aside, or has cells that are not each axis of the rubric once, checked or n/a. The exit is 2 on a
+time that is not like 2026-11-02T09:30:00Z, a file that cannot be read, or a TAUCETI that is no directory or a checkout
+at another commit than the dataset's.
 """
 from __future__ import annotations
 
@@ -311,8 +311,9 @@ def standard_records(bundles: list[dict], results: list[dict], checks: list[dict
             continue
         text = standard.normalize(text)
         # The checker passed it, so this is a net against a CHECKS file that is not RESULTS': the intake would
-        # refuse a first version that fails it.
-        wrong = standard.check(text, exists=ds.by_name.__contains__)
+        # refuse a first version that fails it. The budget is left out, as the checker leaves it: the prompt sets the
+        # migration's own length.
+        wrong = standard.check(text, exists=ds.by_name.__contains__, budget=False)
         if wrong:
             plan.problems.append(f"`{name}`: its check passed, but the review does not pass `standard.check`: "
                                  + "; ".join(wrong))
