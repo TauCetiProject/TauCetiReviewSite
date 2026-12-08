@@ -31,8 +31,11 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s["bulk_issue"], 1284)  # #1247 until 2026-12-08, when it was full
         self.assertEqual(s["site"]["url"], "https://taucetiproject.github.io/TauCetiReviewSite/")
         self.assertEqual(s["library"]["repo"], "TauCetiProject/TauCeti")
-        # The fork carries 0.13.2 (signatures with binders' types) until LeanTrustBuilders/extractor does.
-        self.assertEqual(s["extractor"], {"repo": "CBirkbeck/extractor", "series": "0.13"})
+        # The fork's 0.18 series: LeanTrustBuilders/extractor 0.18.0 (ltb-meaning/2) with signatures that keep binders'
+        # types and a structure's parents, and extraction part by part, until LeanTrustBuilders/extractor has them.
+        self.assertEqual(s["extractor"], {"repo": "CBirkbeck/extractor", "series": "0.18"})
+        # The hasher the store's records are keyed by, which the build asks of its dataset (scripts/rekey.py moves it).
+        self.assertIn(s["hasher"]["meaning"], ("ltb-meaning/1", "ltb-meaning/2"))
         self.assertEqual(s["voyager"]["topic"], "new results")
         self.assertEqual(s["site"]["title"], "Tau Ceti Review")
 

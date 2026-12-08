@@ -5,7 +5,9 @@
                                 [--out _site] [--budget-mb 950]
 
 `--imports` is where `evidence-store fetch-imports` fetched the stores this one imports. The build
-fails when the site is larger than its budget: GitHub Pages serves at most 1 GB.
+fails when the site is larger than its budget: GitHub Pages serves at most 1 GB; and when the dataset is
+hashed by another hasher than the one the store's records are keyed by (`hasher` in data/settings.json):
+the site then stays as it was last published.
 """
 from __future__ import annotations
 
@@ -110,7 +112,7 @@ def main(argv: list[str]) -> int:
     a = p.parse_args(argv)
     try:
         result = build(a.dataset, a.store, a.out, load_settings(), a.source, a.imports, budget_mb=a.budget_mb)
-    except SiteTooLarge as e:
+    except (SiteTooLarge, site_data.HasherMismatch) as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1
     print(json.dumps(result))

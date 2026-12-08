@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: LeanTrustBuilders/evidence-store/check@v0.7.2
+      - uses: LeanTrustBuilders/evidence-store/check@v0.11.0
         with:
           store: evidence
-          ref: v0.7.2
+          ref: v0.11.0
