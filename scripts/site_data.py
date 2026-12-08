@@ -28,6 +28,17 @@ import standard
 from common import fnv_shard, header
 from compact import CompactDataset
 
+#: evidence-core's `docs.ITEM_HEAD` (from 0.17.0), the head of a module docstring's list item ("`ucb K c`, `ucb'`: …"),
+#: is `^((?:`[^`]+`[\s,]*(?:and|or|;)?[\s,]*)+)(?::|—|–|\s-)\s`: the white space between two spans can be split
+#: between its two `[\s,]*` in as many ways as it is long, so an item of many spans with no head (no colon after them)
+#: takes time exponential in their number. Five of Tau Ceti's module docstrings at f98bd9c3c208 have such an item
+#: (13 to 28 spans), and the site's build, which reads every module's docstring (`docs.module_docs`), ran 57 minutes
+#: on 2026-12-08 until its job's limit stopped it (Pages run 48143896206), where it had taken 10. The same pattern with
+#: one separator class, which a span's backquote ends, matches the same heads in linear time: on all 323,082 items of
+#: Tau Ceti's module docstrings that the original finishes, it gives the same names. To go once evidence-core's own
+#: is linear.
+docs_mod.ITEM_HEAD = re.compile(r"^((?:`[^`]+`(?:[\s,;]|and\b|or\b)*)+)(?::|—|–|\s-)\s")
+
 NODE_SHARD = 2048
 NAME_SHARDS = 64
 STANDARD_SHARDS = 256
