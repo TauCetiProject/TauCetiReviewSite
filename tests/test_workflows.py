@@ -38,22 +38,90 @@ class DatasetWorkflowTests(unittest.TestCase):
         wf = load("dataset.yml")
         self.assertIn("workflow_call", wf["on"])
         self.assertIn("workflow_dispatch", wf["on"])
-        job = wf["jobs"]["extract"]
-        self.assertTrue(any(s.get("uses", "").startswith("astral-sh/setup-uv@") for s in steps(job)),
+        jobs = wf["jobs"]
+        part, merge = jobs["part"], jobs["merge"]
+        self.assertTrue(any(s.get("uses", "").startswith("astral-sh/setup-uv@") for s in steps(part)),
                         "Tau Ceti's lake-cache-get.sh runs uvx")
-        text = runs(job)
-        self.assertIn("scripts/extractor.py install", text)
-        for arg in ("--parts 8", "--jobs 1", "--skip-modules-file", "--no-statements", "--no-upstream-docs"):
-            self.assertIn(arg, text)
+        # The release is chosen once, and every job installs that one: the merge refuses parts another extracted.
+        self.assertIn("python3 scripts/extractor.py tag", runs(jobs["plan"]))
+        for job in (part, merge):
+            self.assertIn('python3 scripts/extractor.py install "$EXTRACTOR_TAG"', runs(job))
+            self.assertEqual(job["env"]["EXTRACTOR_TAG"], "${{ needs.plan.outputs.extractor }}")
+        # The parts and the merge cut and extract alike: one set of options, which every one of them is given.
+        args = wf["env"]["EXTRACT"].split()
+        for arg in ("--parts", "--no-statements", "--no-upstream-docs"):
+            self.assertIn(arg, args)
+        for job in (part, merge):
+            self.assertIn("extract $EXTRACT --out", runs(job))
+            self.assertIn("--skip-modules-file", runs(job))
         # The signature, as the docs show it (section variables included), is what a declaration's page shows.
-        self.assertNotIn("--no-signatures", text)
+        self.assertNotIn("--no-signatures", args)
+        text = runs(merge)
         self.assertIn('gh release create "$TAG"', text)
         self.assertIn('gh release upload "$TAG"', text)  # replacing the dataset of a commit
         self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["replace"]["type"], "boolean")
 
+    def test_each_part_on_a_runner_of_its_own_then_merged(self):
+        wf = load("dataset.yml")
+        jobs = wf["jobs"]
+        args = wf["env"]["EXTRACT"].split()
+        self.assertEqual(jobs["part"]["strategy"]["matrix"]["part"], list(range(int(args[args.index("--parts") + 1]))))
+        part = runs(jobs["part"])
+        self.assertIn('lake env "$EXTRACTOR_BIN" extract $EXTRACT', part)
+        self.assertIn('--only-part ${{ matrix.part }} --parts-out "$RUNNER_TEMP/parts"', part)
+        self.assertIn('cp "$RUNNER_TEMP/unbuilt.txt" "$RUNNER_TEMP/parts/unbuilt.txt"', part)
+        upload = next(s for s in steps(jobs["part"]) if s.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["with"]["name"], "dataset-part-${{ matrix.part }}")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/parts")
+        merge = jobs["merge"]
+        self.assertEqual(merge["needs"], ["plan", "part"])
+        download = next(s for s in steps(merge) if s.get("uses", "").startswith("actions/download-artifact@"))
+        self.assertEqual(download["with"]["pattern"], "dataset-part-*")
+        self.assertNotIn("merge-multiple", download["with"])  # a part's files in a directory of their own
+        merging = next(s["run"] for s in steps(merge) if "--merge-parts" in s.get("run", ""))
+        # The merge imports nothing: not under lake env, which would have Lake fetch the dependencies, and
+        # neither Lean nor the caches; the parts and the dataset outside the checkout, which they would make dirty.
+        commands = "\n".join(line for line in runs(merge).splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn('$timed "$EXTRACTOR_BIN" extract $EXTRACT', merging)
+        self.assertNotIn("lake ", commands)
+        self.assertNotIn("elan", commands)
+        self.assertIn('--merge-parts "$RUNNER_TEMP/parts"', merging)
+        self.assertIn('--out "$RUNNER_TEMP/dataset"', merging)
+        # The modules left out are part 0's, which the merge checks every part was cut by.
+        self.assertIn('cp "$RUNNER_TEMP/parts/dataset-part-0/unbuilt.txt" "$RUNNER_TEMP/unbuilt.txt"', merging)
+
+    def test_a_published_dataset_is_not_extracted_again(self):
+        jobs = load("dataset.yml")["jobs"]
+        self.assertEqual(jobs["part"]["needs"], "plan")
+        for name in ("part", "merge"):
+            self.assertEqual(jobs[name]["if"], "needs.plan.outputs.done != 'true'", name)
+        published = next(s for s in steps(jobs["plan"]) if s.get("id") == "published")
+        self.assertIn('echo "done=true"', published["run"])
+        self.assertIn("inputs.replace", published["run"])
+        # An older extractor stops a run that would extract, and only such a run.
+        chosen = next(s for s in steps(jobs["plan"]) if s.get("id") == "extractor")
+        self.assertEqual(chosen["if"], "steps.published.outputs.done != 'true'")
+        self.assertIn("v0.13.5", chosen["run"])
+
+    def test_a_dry_run_publishes_nothing(self):
+        wf = load("dataset.yml")
+        self.assertIs(wf["on"]["workflow_dispatch"]["inputs"]["dry_run"]["default"], False)
+        self.assertNotIn("dry_run", wf["on"]["workflow_call"]["inputs"])  # follow.yml calls it as before
+        self.assertIn('[ "$GITHUB_REF" != "refs/heads/main" ]', runs(wf["jobs"]["plan"]))  # only main publishes
+        merge = wf["jobs"]["merge"]
+        named = {s.get("name"): s for s in steps(merge)}
+        self.assertEqual(named["Publish"]["if"], "needs.plan.outputs.dry_run != 'true'")
+        check = named["The signatures say what the docs say"]["run"]
+        self.assertLess(check.index('[ "$DRY_RUN" = "true" ]'), check.index("gh issue create"))  # no issue either
+        artifact = next(s for s in steps(merge) if s.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(artifact["if"], "needs.plan.outputs.dry_run == 'true'")
+        # A dry run holds up no extraction that publishes; those keep their group, dataset-<commit>.
+        self.assertTrue(wf["concurrency"]["group"].startswith("dataset-${{ ("))
+        self.assertTrue(wf["concurrency"]["group"].endswith("&& 'dry-run-' || '' }}${{ inputs.commit || 'pinned' }}"))
+
     def test_the_statements_come_from_the_docs_before_the_check_and_the_publishing(self):
-        names = [s.get("name", "") for s in steps(load("dataset.yml")["jobs"]["extract"])]
-        text = [s.get("run", "") for s in steps(load("dataset.yml")["jobs"]["extract"])]
+        names = [s.get("name", "") for s in steps(load("dataset.yml")["jobs"]["merge"])]
+        text = [s.get("run", "") for s in steps(load("dataset.yml")["jobs"]["merge"])]
         at = lambda command: next(i for i, t in enumerate(text) if command in t)  # noqa: E731
         self.assertIn('python3 scripts/docs_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"',
                       text[at("scripts/docs_signatures.py")])
@@ -62,7 +130,8 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertLess(at("scripts/docs_signatures.py"), names.index("Publish"))
 
     def test_each_declarations_roadmap_before_the_publishing(self):
-        job = load("dataset.yml")["jobs"]["extract"]
+        jobs = load("dataset.yml")["jobs"]
+        job = jobs["merge"]
         names, text = [s.get("name", "") for s in steps(job)], [s.get("run", "") for s in steps(job)]
         at = lambda command: next(i for i, t in enumerate(text) if command in t)  # noqa: E731
         step = text[at("scripts/roadmaps.py")]
@@ -70,10 +139,12 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertLess(at("scripts/check_signatures.py"), at("scripts/roadmaps.py"))
         self.assertLess(at("scripts/roadmaps.py"), names.index("Publish"))
         self.assertIn("|| echo \"::warning::", step)  # without its roadmaps, a dataset is published all the same
-        # git blame reads the library's history: a whole clone, not a blobless or a shallow one.
-        clone = text[at("git clone")]
-        self.assertNotIn("--filter", clone)
-        self.assertNotIn("--depth", clone)
+        # git blame reads the library's history, and Tau Ceti's lake-cache-get.sh walks it back to a cached
+        # build: a whole clone in both jobs, not a blobless or a shallow one.
+        for name in ("part", "merge"):
+            clone = next(s["run"] for s in steps(jobs[name]) if "git clone" in s.get("run", ""))
+            self.assertNotIn("--filter", clone, name)
+            self.assertNotIn("--depth", clone, name)
 
     def test_follow_pins_extracts_and_prunes(self):
         wf = load("follow.yml")

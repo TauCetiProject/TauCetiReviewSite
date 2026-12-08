@@ -3,6 +3,18 @@ name: Dataset
 # Extracts the dataset (S2) of one Tau Ceti commit with the newest extractor release of the series in
 # data/settings.json, and publishes it as the release dataset-<commit12> of this repository: what the
 # site, intake and the Voyager reader key records in.
+#
+# In three jobs since 2026-12-01. On one runner the extraction ran its eight parts one after another: on
+# 2026-12-01 it took 2 h 14 min of a run of 3 h 28 min, the parts 10 to 19 minutes each, then the merge 22
+# minutes and 9 more as the process let go of them, with a peak of 13.6 GB resident and 24 GB of swap: the
+# parts read back piled up in the one process, while each part alone kept the runner under 6 GB used. Now
+# `plan` decides, once, the commit, whether its dataset is owed and the extractor release; `part` extracts each
+# of the eight parts on a runner of its own; `merge` merges them into the dataset (extractor 0.13.5's
+# --only-part and --merge-parts), adds what is read from the sources and the docs, checks it and publishes it.
+# The merge takes only parts the same release extracted with the same options, each holding exactly the
+# modules its cut gives it, and all of them; otherwise it fails and writes nothing, so what goes wrong in the
+# split stops the run rather than publishing another dataset. The dataset is the one the single runner wrote,
+# byte for byte (the extractor's own test checks that).
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +23,10 @@ on:
         required: false
       replace:
         description: Extract it again and replace the published dataset
+        type: boolean
+        default: false
+      dry_run:
+        description: Publish nothing (no release, no issue); the dataset is an artifact of the run
         type: boolean
         default: false
   workflow_call:
@@ -23,14 +39,29 @@ permissions:
   contents: write
   issues: write  # the issue that says why a dataset was not published
 
+# Two extractions of one commit never run at once. A dry run (below), which publishes nothing and so races
+# nothing, has a group of its own, so that it never holds up one that publishes.
 concurrency:
-  group: dataset-${{ inputs.commit || 'pinned' }}
+  group: dataset-${{ (format('{0}', inputs.dry_run) == 'true' || github.ref != 'refs/heads/main') && 'dry-run-' || '' }}${{ inputs.commit || 'pinned' }}
   cancel-in-progress: false
 
+env:
+  # How the library is cut and extracted: the same for every part and for the merge, which merges only parts
+  # cut and extracted as it would have done it itself. The part job's matrix has one entry for each of the
+  # --parts.
+  EXTRACT: --root TauCeti --repo TauCetiProject/TauCeti --parts 8 --no-statements --no-upstream-docs
+
 jobs:
-  extract:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      tag: ${{ steps.commit.outputs.tag }}
+      done: ${{ steps.published.outputs.done }}
+      exists: ${{ steps.published.outputs.exists }}
+      dry_run: ${{ steps.published.outputs.dry_run }}
+      extractor: ${{ steps.extractor.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -41,44 +72,98 @@ jobs:
         with:
           python-version: '3.12'
       - name: Which commit
+        id: commit
         run: |
           commit="${{ inputs.commit }}"
           [ -n "$commit" ] || commit=$(python3 -c "import json; print(json.load(open('data/settings.json'))['tauceti'])")
           echo "COMMIT=$commit" >> "$GITHUB_ENV"
           echo "TAG=dataset-${commit:0:12}" >> "$GITHUB_ENV"
+          { echo "commit=$commit"; echo "tag=dataset-${commit:0:12}"; } >> "$GITHUB_OUTPUT"
+      # A dry run (2026-12-01) publishes nothing: no release, which the site could take up
+      # (scripts/dataset_commit.py), and no issue, which would keep follow.yml from extracting that commit
+      # again (scripts/pin.py). Its dataset is an artifact of the run, to compare with the one published for
+      # the same commit. A run off main is always one, as only main publishes the site (pages.yml): trying the
+      # workflow on a branch cannot publish a dataset.
       - name: Already published?
         id: published
         run: |
+          dry=false
+          if [ "${{ format('{0}', inputs.dry_run) }}" = "true" ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            dry=true
+            echo "::notice::A dry run: nothing is published, and a dataset extracted is an artifact of this run"
+          fi
+          echo "dry_run=$dry" >> "$GITHUB_OUTPUT"
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "done=false" >> "$GITHUB_OUTPUT"; echo "EXISTS=false" >> "$GITHUB_ENV"
+            echo "done=false" >> "$GITHUB_OUTPUT"; echo "exists=false" >> "$GITHUB_OUTPUT"
           elif [ "${{ format('{0}', inputs.replace) }}" = "true" ]; then
             echo "$TAG is published: extracting it again to replace it"
-            echo "done=false" >> "$GITHUB_OUTPUT"; echo "EXISTS=true" >> "$GITHUB_ENV"
+            echo "done=false" >> "$GITHUB_OUTPUT"; echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "$TAG is already published"; echo "done=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Room on the runner
+      # The release is chosen here, once, and every job installs that one: a release published while the parts
+      # run would otherwise extract some of them, and the merge refuses parts another release extracted.
+      # Extracting part by part (--only-part, --merge-parts) is the extractor's from 0.13.5 on.
+      - name: The extractor, of the pinned series
+        id: extractor
         if: steps.published.outputs.done != 'true'
+        run: |
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/TauCetiProject/TauCeti/contents/lean-toolchain?ref=$COMMIT" > "$RUNNER_TEMP/lean-toolchain"
+          cat "$RUNNER_TEMP/lean-toolchain"
+          tag=$(python3 scripts/extractor.py tag "$RUNNER_TEMP/lean-toolchain")
+          if [ "$(printf '%s\n' v0.13.5 "${tag%%-lean-*}" | sort -V | head -1)" != v0.13.5 ]; then
+            echo "::error::the extractor's release for this toolchain is $tag, which cannot extract part by part (--only-part, --merge-parts): that takes 0.13.5 or later. Nothing was extracted."
+            exit 1
+          fi
+          echo "trust-extract $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  # One of the eight parts, on a runner of its own: Tau Ceti built from its caches, the part extracted under
+  # lake env, and its files uploaded with the list of the modules that did not build on this runner. Each
+  # runner makes that list itself, as it fetches the caches anyway for the build, where a job computing it
+  # first for all of them would hold every part up by the 7 minutes the caches take. At one commit the caches
+  # give each runner the same list. Should a fetch fail on one runner and give it another, the merge, which
+  # cuts by part 0's list, fails wherever that list cut a part otherwise (and where it did not, the part is
+  # the same), and the run is tried again: follow.yml does so while the dataset is owed.
+  # fail-fast: without one part there is no dataset, and the run is tried again from the start.
+  part:
+    needs: plan
+    if: needs.plan.outputs.done != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: true
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      EXTRACTOR_TAG: ${{ needs.plan.outputs.extractor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
-      # With its whole history, which scripts/roadmaps.py blames.
+      # With its whole history: Tau Ceti's lake-cache-get.sh walks it back to the newest cached build.
       - name: Tau Ceti at the commit
-        if: steps.published.outputs.done != 'true'
         run: |
           git clone -q https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
           git -C "$RUNNER_TEMP/TauCeti" checkout -q "$COMMIT"
           cat "$RUNNER_TEMP/TauCeti/lean-toolchain"
       - name: Lean
-        if: steps.published.outputs.done != 'true'
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: uv, which Tau Ceti's lake-cache-get.sh runs
-        if: steps.published.outputs.done != 'true'
         uses: astral-sh/setup-uv@v6
       - name: Tau Ceti and Mathlib from their caches
-        if: steps.published.outputs.done != 'true'
         working-directory: ${{ runner.temp }}/TauCeti
         run: |
           lake exe cache get
@@ -91,20 +176,19 @@ jobs:
           if [ -s "$RUNNER_TEMP/unbuilt.txt" ]; then
             echo "::warning::$(wc -l < "$RUNNER_TEMP/unbuilt.txt") modules do not build at $COMMIT and are left out"
           fi
-      - name: The extractor, of the pinned series
-        if: steps.published.outputs.done != 'true'
+      - name: The extractor, the release the plan chose
         run: |
-          tag=$(python3 scripts/extractor.py install "$RUNNER_TEMP/TauCeti/lean-toolchain" "$RUNNER_TEMP/extractor")
+          python3 scripts/extractor.py install "$EXTRACTOR_TAG" "$RUNNER_TEMP/extractor"
           bin=$(find "$RUNNER_TEMP/extractor" -type f -name trust-extract | head -1)
-          [ -x "$bin" ] || { echo "::error::no trust-extract in release $tag"; exit 1; }
-          echo "EXTRACTOR_TAG=$tag" >> "$GITHUB_ENV"
+          [ -x "$bin" ] || { echo "::error::no trust-extract in release $EXTRACTOR_TAG"; exit 1; }
           echo "EXTRACTOR_BIN=$bin" >> "$GITHUB_ENV"
       # Since Tau Ceti's Mathlib bump of 2026-11-19 the extraction no longer fits the runner's memory: two runs
       # ended with "the hosted runner lost communication with the server", two hours and three and a half hours
       # into the next step, where the one before the bump took 118 minutes. Swap on whichever of the runner's
       # disks has the room turns a runner that dies into a step that is slower; the job's limit is raised with it.
+      # A part alone used at most 5.6 GB on 2026-12-01 (the memory lines of its log), well inside the runner's
+      # 16 GB: here the swap is a safety net, which costs a second, for a part that grows.
       - name: Swap for the extraction
-        if: steps.published.outputs.done != 'true'
         run: |
           where=/
           if [ -d /mnt ] && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)" -gt "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" ]; then where=/mnt; fi
@@ -117,19 +201,121 @@ jobs:
             echo "::warning::only ${room}G free on $where: no swap added for the extraction"
           fi
           free -h | sed -n 1,3p; df -h "$where" | tail -1
-      - name: Extract
-        if: steps.published.outputs.done != 'true'
+      # The part's files go outside the checkout (an untracked directory would make it dirty); --out is not
+      # written, only its work directory next to it while the part runs.
+      - name: Extract part ${{ matrix.part }}
         working-directory: ${{ runner.temp }}/TauCeti
         run: |
           sudo sysctl -q -w vm.max_map_count=262144 || true
           # what the extraction needs is printed, so that the next change is sized from a measurement
+          ( while sleep 300; do echo "memory $(date -u +%H:%M): $(free -m | awk 'NR==2{printf "used %d MB, available %d MB", $3, $7} NR==3{printf ", swap used %d MB", $3}')"; done ) &
+          watch=$!
+          timed=""
+          if [ -x /usr/bin/time ]; then timed="/usr/bin/time -v -o $RUNNER_TEMP/extract.time"; fi
+          # shellcheck disable=SC2086 # $EXTRACT is the options, one word each
+          $timed lake env "$EXTRACTOR_BIN" extract $EXTRACT --out "$RUNNER_TEMP/dataset" \
+            --skip-modules-file "$RUNNER_TEMP/unbuilt.txt" \
+            --only-part ${{ matrix.part }} --parts-out "$RUNNER_TEMP/parts" || { pkill -P $watch 2>/dev/null; kill $watch 2>/dev/null; cat "$RUNNER_TEMP/extract.time" 2>/dev/null; exit 1; }
+          pkill -P $watch 2>/dev/null || true
+          kill $watch 2>/dev/null || true
+          grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/extract.time" 2>/dev/null || true
+          cp "$RUNNER_TEMP/unbuilt.txt" "$RUNNER_TEMP/parts/unbuilt.txt"
+          ls -l "$RUNNER_TEMP/parts"
+      - name: The part's files, for the merge
+        uses: actions/upload-artifact@v4
+        with:
+          name: dataset-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/parts
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true  # a job run again replaces its part
+
+  # The parts merged into the dataset, and the rest as before. The merge imports nothing: it reads Tau Ceti's
+  # sources (to cut the modules as the parts were cut), lake-manifest.json, lean-toolchain, and asks git for the
+  # commit and whether the checkout is dirty. What follows reads the sources too (attributes.py,
+  # docs_signatures.py, check_signatures.py), the history (roadmaps.py blames it) and the network, never the
+  # build: no caches, no Lean. Holding every part, it needs what the single runner's merge needed: 14.9 GB used
+  # and 16 GB of swap on 2026-12-01, for 22 minutes, and 9 more as it let go of them.
+  merge:
+    needs: [plan, part]
+    if: needs.plan.outputs.done != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      EXISTS: ${{ needs.plan.outputs.exists }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      EXTRACTOR_TAG: ${{ needs.plan.outputs.extractor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Room on the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      # With its whole history, which scripts/roadmaps.py blames.
+      - name: Tau Ceti at the commit
+        run: |
+          git clone -q https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
+          git -C "$RUNNER_TEMP/TauCeti" checkout -q "$COMMIT"
+          cat "$RUNNER_TEMP/TauCeti/lean-toolchain"
+      - name: The extractor, the release the plan chose
+        run: |
+          python3 scripts/extractor.py install "$EXTRACTOR_TAG" "$RUNNER_TEMP/extractor"
+          bin=$(find "$RUNNER_TEMP/extractor" -type f -name trust-extract | head -1)
+          [ -x "$bin" ] || { echo "::error::no trust-extract in release $EXTRACTOR_TAG"; exit 1; }
+          echo "EXTRACTOR_BIN=$bin" >> "$GITHUB_ENV"
+      # As in the part job; here it is needed (above).
+      - name: Swap for the merge
+        run: |
+          where=/
+          if [ -d /mnt ] && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)" -gt "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" ]; then where=/mnt; fi
+          room=$(df --output=avail -BG "$where" | tail -1 | tr -dc 0-9)
+          if [ "$room" -ge 45 ]; then
+            file="${where%/}/extract.swap"
+            sudo fallocate -l 24G "$file" || sudo dd if=/dev/zero of="$file" bs=1M count=24576 status=none
+            sudo chmod 600 "$file" && sudo mkswap -q "$file" && sudo swapon "$file"
+          else
+            echo "::warning::only ${room}G free on $where: no swap added for the merge"
+          fi
+          free -h | sed -n 1,3p; df -h "$where" | tail -1
+      # Each part in a directory of its own, named after its artifact, so that no file of one part can replace
+      # another's: the merge reads the parts in DIR and its subdirectories, and refuses a module in two files.
+      - name: The parts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dataset-part-*
+          path: ${{ runner.temp }}/parts
+      - name: Extract, the parts merged
+        working-directory: ${{ runner.temp }}/TauCeti
+        run: |
+          # Each part was cut by the modules that did not build on its own runner. The merge cuts by part 0's
+          # list, and fails, writing nothing, unless every part holds the modules that cut gives it: a list that
+          # differs is said here, and stops the run only where it cut a part otherwise.
+          cp "$RUNNER_TEMP/parts/dataset-part-0/unbuilt.txt" "$RUNNER_TEMP/unbuilt.txt"
+          for list in "$RUNNER_TEMP"/parts/dataset-part-*/unbuilt.txt; do
+            if ! cmp -s "$list" "$RUNNER_TEMP/unbuilt.txt"; then
+              echo "::warning::$(basename "$(dirname "$list")") left out other modules than part 0: $(diff "$RUNNER_TEMP/unbuilt.txt" "$list" | grep '^[<>]' | head -5 | tr '\n' ' ')"
+            fi
+          done
+          if [ -s "$RUNNER_TEMP/unbuilt.txt" ]; then
+            echo "::warning::$(wc -l < "$RUNNER_TEMP/unbuilt.txt") modules do not build at $COMMIT and are left out"
+          fi
           ( while sleep 600; do echo "memory $(date -u +%H:%M): $(free -m | awk 'NR==2{printf "used %d MB, available %d MB", $3, $7} NR==3{printf ", swap used %d MB", $3}')"; done ) &
           watch=$!
           timed=""
           if [ -x /usr/bin/time ]; then timed="/usr/bin/time -v -o $RUNNER_TEMP/extract.time"; fi
-          $timed lake env "$EXTRACTOR_BIN" extract --root TauCeti --repo TauCetiProject/TauCeti --out "$RUNNER_TEMP/dataset" \
-            --parts 8 --jobs 1 --skip-modules-file "$RUNNER_TEMP/unbuilt.txt" \
-            --no-statements --no-upstream-docs || { pkill -P $watch 2>/dev/null; kill $watch 2>/dev/null; cat "$RUNNER_TEMP/extract.time" 2>/dev/null; exit 1; }
+          # Not under lake env, which would have Lake fetch the dependencies the merge does not need.
+          # shellcheck disable=SC2086 # $EXTRACT is the options, one word each
+          $timed "$EXTRACTOR_BIN" extract $EXTRACT --out "$RUNNER_TEMP/dataset" \
+            --skip-modules-file "$RUNNER_TEMP/unbuilt.txt" \
+            --merge-parts "$RUNNER_TEMP/parts" || { pkill -P $watch 2>/dev/null; kill $watch 2>/dev/null; cat "$RUNNER_TEMP/extract.time" 2>/dev/null; exit 1; }
           pkill -P $watch 2>/dev/null || true
           kill $watch 2>/dev/null || true
           grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/extract.time" 2>/dev/null || true
@@ -141,18 +327,22 @@ jobs:
       # Each header is taken from the docs' pages, as the facet docs-signature; a declaration they do not
       # have keeps the extractor's signature. Too many pages that do not come, and nothing is published.
       - name: The statements as the docs show them
-        if: steps.published.outputs.done != 'true'
         run: python3 scripts/docs_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"
       # The safeguard set up on 2026-10-25, after a dataset printed existentials without their binders'
       # types: a dataset whose signatures differ from the docs (or print a binder without its type) is not
       # published, an issue says which, and the site stays on the last dataset that passed. A statement
-      # taken from the docs is compared with its page too, which catches a misreading.
+      # taken from the docs is compared with its page too, which catches a misreading. A dry run opens no
+      # issue: the report is in the run's summary.
       - name: The signatures say what the docs say
-        if: steps.published.outputs.done != 'true'
         run: |
           if python3 scripts/check_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" \
               --report "$RUNNER_TEMP/signatures.md"; then
             exit 0
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            cat "$RUNNER_TEMP/signatures.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::the dataset's signatures differ from the docs (a dry run: no issue opened)"
+            exit 1
           fi
           gh issue create -R "$GITHUB_REPOSITORY" --title "Dataset ${COMMIT:0:12}: its signatures differ from the docs" \
             --body-file "$RUNNER_TEMP/signatures.md" || true
@@ -161,12 +351,11 @@ jobs:
       # Each declaration's roadmap, which the Reviewed page filters by (asked for on 2026-10-29): of the PRs that
       # last changed its lines, by their roadmap labels. Without it the dataset is published all the same.
       - name: Each declaration's roadmap
-        if: steps.published.outputs.done != 'true'
         run: |
           python3 scripts/roadmaps.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" \
             || echo "::warning::this dataset has no roadmaps: scripts/roadmaps.py failed"
       - name: Publish
-        if: steps.published.outputs.done != 'true'
+        if: needs.plan.outputs.dry_run != 'true'
         run: |
           tar -czf "$RUNNER_TEMP/dataset.tar.gz" -C "$RUNNER_TEMP/dataset" .
           repo=$(python3 -c "import json; print(json.load(open('data/settings.json'))['extractor']['repo'])")
@@ -179,3 +368,12 @@ jobs:
             gh release create "$TAG" "$RUNNER_TEMP/dataset.tar.gz" -R "$GITHUB_REPOSITORY" --latest=false \
               --title "Dataset for Tau Ceti $COMMIT" --notes "$notes"
           fi
+      - name: The dataset, as an artifact of the run (a dry run)
+        if: needs.plan.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.tag }}-dry-run
+          path: |
+            ${{ runner.temp }}/dataset
+            ${{ runner.temp }}/signatures.md
+          retention-days: 7
