@@ -299,3 +299,105 @@ def items_of(dataset: Path, source: Path, roadmaps_root: Path) -> list[dict]:
                     "hash": digest(x.statement), "tied": tied, "tested": tested, "candidates": len(cands),
                     "shortlist": [{**c, "hash": digest(c["text"])} for c in short]})
     return out
+
+
+def write(rows: dict[tuple[str, str], dict], head: dict, path: Path = FILE) -> None:
+    """Write the answers, one a line under a first line that says what the file is, in the order of the library's
+    files: the same answers give the same file."""
+    keep = ("file", "statement", "line", "check", "confidence", "reason", "second")
+    lines = [json.dumps({"spec": SPEC, **head}, ensure_ascii=False)]
+    for _, r in sorted(rows.items(), key=lambda kv: (kv[0][0], kv[1].get("line", 0), kv[0][1])):
+        lines.append(json.dumps({k: r.get(k) for k in keep}, ensure_ascii=False))
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def refresh(a) -> int:
+    """Ask about the examples the file has no answer for (a new example, or one whose statement changed), have the
+    second model vote on the confident answers that have no vote, drop the answers about examples that are gone,
+    and write the file. What it costs is printed; `--budget` stops the first model's questions at a sum."""
+    import threading
+    roadmaps = Roadmaps(a.roadmaps)
+    items = {(i["file"], i["hash"]): i for i in items_of(a.dataset, a.source, a.roadmaps) if i["shortlist"]}
+    rows = {k: r for k, r in load(a.out).items() if k in items}
+    todo = [i for k, i in items.items() if k not in rows][:a.limit or None]
+    lock, spent = threading.Lock(), [0.0]
+
+    def first(batch):
+        if spent[0] >= a.budget:
+            return
+        try:
+            answers, cost = ask_claude(batch)
+        except Exception as e:  # noqa: BLE001: a question that failed is asked again at the next refresh
+            print(f"a question failed: {str(e)[:160]}", file=sys.stderr)
+            return
+        with lock:
+            spent[0] += cost
+            for it, ans in zip(batch, answers):
+                c = it["shortlist"][ans["choice"]] if 0 <= ans["choice"] < len(it["shortlist"]) else None
+                rows[(it["file"], it["hash"])] = {
+                    "file": it["file"], "statement": it["hash"], "line": it["line"], "confidence": ans["confidence"],
+                    "check": c and {"readme": c["readme"], "hash": c["hash"], "line": c["line"]},
+                    "reason": ans["reason"][:300], "second": None}
+    with cf.ThreadPoolExecutor(a.jobs) as pool:
+        list(pool.map(first, [todo[k:k + BATCH] for k in range(0, len(todo), BATCH)]))
+    current = Current(roadmaps)
+    vote = [] if a.no_second else [(k, r) for k, r in rows.items() if r.get("check") and r["confidence"] >= THRESHOLD
+                                   and r.get("second") is None]
+
+    def second(batch):
+        asked = []
+        for k, r in batch:
+            now = current.find(r["check"]["readme"], r["check"]["hash"])
+            if now:
+                asked.append((k, {"statement": items[k]["statement"], "doc": items[k]["doc"], **now}))
+        try:
+            got = verdicts(ask_codex(second_question([q for _, q in asked]), a.codex_home), len(asked)) if asked else []
+        except Exception as e:  # noqa: BLE001
+            print(f"the second model did not answer: {str(e)[:160]}", file=sys.stderr)
+            return
+        with lock:
+            for (k, _), v in zip(asked, got):
+                rows[k]["second"] = v
+    with cf.ThreadPoolExecutor(3) as pool:
+        list(pool.map(second, [vote[k:k + SECOND_BATCH] for k in range(0, len(vote), SECOND_BATCH)]))
+    write(rows, {"model": MODEL, "second": SECOND, "threshold": THRESHOLD, "roadmaps": roadmaps.commit,
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, a.out)
+    print(json.dumps({"examples": len(items), "asked": len(todo), "usd": round(spent[0], 2), "votes": len(vote),
+                      **stats(rows)}))
+    return 0
+
+
+def stats(rows: dict) -> dict:
+    chosen = [r for r in rows.values() if r.get("check")]
+    confident = [r for r in chosen if r["confidence"] >= THRESHOLD]
+    return {"answers": len(rows), "a Check chosen": len(chosen), f"confidence >= {THRESHOLD}": len(confident),
+            "accepted by the second model": sum(r.get("second") == "accept" for r in confident),
+            "rejected": sum(r.get("second") == "reject" for r in confident),
+            "not yet voted on": sum(r.get("second") is None for r in confident)}
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="check_suggestions.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("refresh")
+    r.add_argument("--dataset", required=True, type=Path)
+    r.add_argument("--source", required=True, type=Path)
+    r.add_argument("--roadmaps", required=True, type=Path)
+    r.add_argument("--out", type=Path, default=FILE)
+    r.add_argument("--limit", type=int, default=0)
+    r.add_argument("--jobs", type=int, default=6)
+    r.add_argument("--budget", type=float, default=20.0, help="US dollars the first model's questions may cost")
+    r.add_argument("--no-second", action="store_true", help="leave the second model's votes to a later run")
+    r.add_argument("--codex-home", help="the Codex login to ask (CODEX_HOME)")
+    s = sub.add_parser("stats")
+    s.add_argument("--out", type=Path, default=FILE)
+    a = p.parse_args(argv)
+    if a.command == "stats":
+        print(json.dumps(stats(load(a.out))))
+        return 0
+    return refresh(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
