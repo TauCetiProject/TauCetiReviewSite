@@ -192,7 +192,12 @@ and `python -m answerer run --dry-run` to see what it would do.
   says, references and tests, Lean subtleties), its version (the first 8 hex digits of its hash), when and
   by whom it was written ("No AI review yet." while there is none). Then **What could be better**, its suggestions and the button to add one; and **Tests**,
   the button to suggest one and, when something tests it, a Tested by mark and each test as a twisty
-  that opens to what it checks and its statement as the docs show it. Formulas in docstrings and in Voyager's
+  that opens to what it checks and its statement as the docs show it; then **Examples in the library**, the
+  library's anonymous `example`s whose statement names the declaration, each as it is written, with the
+  docstring that heads it and a link to its lines in the source at the commit (the first twelve: those of its own
+  file, then of its folder, then the others; and how many there are). The mark counts them apart from the
+  recorded tests: an example has no name, so no record lists it, and the build reads them from the sources
+  each time (`scripts/examples.py`; [below](#examples)). Formulas in docstrings and in Voyager's
   sentences are typeset, whether written in TeX (`$…$`) or as text with TeX's marks
   (`Θ_L(τ) = ∑_{v ∈ L} exp (π i ‖v‖² τ)`).
 - **A Mathlib declaration** (one of the packages outside Tau Ceti that `review_outside` in the settings
@@ -307,6 +312,7 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
   store to a new hasher, run by hand); `site_data.py`
   (everything a page shows, from evidence-core) and `build_site.py` (writes `_site/`), with `compact.py`
   (the dataset as the build holds it, a row and a file at a time: evidence-core's own way took 17.9 GB);
+  `examples.py` (the library's `example`s and what each tests: [below](#examples)),
   `standard.py` (the standard review: its three parts, its version, the check an edit must pass, the
   cells of a tick, and which version is current and who approved it), `standard_intake.py` (the bulk
   issue read our way: approvals, writes, edits and restores) and `evidence_intake.py` (our intake:
@@ -317,6 +323,20 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
 - `answerer/`: the review answerer (above), its prompt (`prompt.md`) and its systemd units.
 - `tests/`: unit tests, the suite's fixture (`tests/fixtures`, see its NOTICE), `fixture_site.py`, and
   the browser check `validate_site.py`.
+
+<a id="examples"></a>**The library's examples.** `scripts/examples.py` reads every `example` of the library's
+files at the dataset's commit: where it is, its statement (`example` up to the `:=`, `where` or alternative that
+starts its proof; never the proof), and what that statement names among the library's declarations, which is what
+it tests. The build has the sources and no compiled library, so names are resolved from the text by Lean's rules for
+the place they stand (namespaces, `open`, the file's imports, its private declarations, the variables in scope and
+the types written for them), and the build writes them as `data/examples/<k>.json.gz`, by declaration id as
+`data/nodes/` is sharded: `{"commit", "decls": {id: {"n", "x": [{"file", "line", "end", "statement", "doc"}]}}}`.
+Nothing is recorded in the store, so nothing goes stale, and a page from before the family ignores it. Measured on
+the whole library at `9f054df51455` (2026-12-07) against the references Lean wrote when it compiled it (the `.ilean`
+files of Tau Ceti's build cache): 9,822 examples in 2,368 files, none left uncut; of the 17,488 pairs (example,
+declaration its statement refers to) the text finds 89.1%, and 99.9% of what it finds is right. What it misses is
+what only elaboration knows, mostly the field of a term, `(f x).foo`. The `.ilean` files come with a compiled
+library, which only the Dataset job has: reading them there into the dataset would close the gap.
 
 The migration to standard reviews, which moves the AI agents' earlier yeses onto one standard review a
 declaration, has files of its own in `scripts/`, run by hand from a checkout, never by a workflow:

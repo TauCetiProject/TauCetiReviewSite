@@ -37,7 +37,10 @@ class DataJsTests(unittest.TestCase):
             unpack(out / "before")
             meta = out / "before" / "data" / "meta.json"
             m = json.loads(meta.read_text(encoding="utf-8"))
-            self.assertEqual(m.pop("packed"), ["m/", "u/", "nodes/", "names/", "search.json", "titles.json"])
+            self.assertEqual(m.pop("packed"), ["m/", "u/", "nodes/", "names/", "search.json", "titles.json", "examples/"])
+            # A build from before the library's examples were read (2026-12-09) wrote none, and named no shards of them.
+            shutil.rmtree(out / "before" / "data" / "examples")
+            self.assertEqual(m["shards"].pop("examples"), 2048)
             meta.write_text(json.dumps(m, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             shutil.copytree(out / "site", out / "plain")
             unpack(out / "plain", keep=())

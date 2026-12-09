@@ -24,6 +24,7 @@ from evidence_core.source import Sources, split_statement
 from evidence_core.status import Status, classify
 from evidence_core.store import Store, with_imports
 
+import examples as examples_mod
 import standard
 from common import fnv_shard, header
 from compact import CompactDataset
@@ -260,6 +261,7 @@ class Site:
                 self.outside_by_module[d.module].append(d)
         self.states = {ds.by_name[name].id: tuple(STATES.index(self.ev.decl_state(name, p)) for p in POLICIES)
                        for name in self.ev.by_decl if name in ds.by_name}
+        self._examples: tuple[dict[int, dict], dict] | None = None
 
     # --- what is known of each declaration ---------------------------------------------------------
 
@@ -448,6 +450,47 @@ class Site:
             if target in self.ds.by_name:
                 out.append([start, stop, names.setdefault(target, len(names))])
         return out
+
+    # --- the library's examples -------------------------------------------------------------------
+
+    def examples(self) -> tuple[dict[int, dict], dict]:
+        """The library's `example`s (scripts/examples.py), read from its sources at the dataset's commit, by the
+        declaration each tests, which is every declaration of the library its statement names: declaration id →
+        `n`, how many there are, and `x`, the first of them as its page lists them (`examples.ranked`: those of its
+        own file, then of its folder, then the others; at most `examples.SHOWN`), each with its `file`, its first
+        `line` and its `end`, its `statement` as written and, when one heads it, its docstring or comment (`doc`).
+        And what was read: `examples` found, `skipped` (their statement could not be cut), `declarations` with one.
+        They have no name, so no record is about them and none is made here: read anew at every build, they
+        cannot go stale. Without a checkout of the sources there are none."""
+        if self._examples is None:
+            ds, root = self.ds, self.inp.sources.root
+            by_id: dict[int, dict] = {}
+            found: list = []
+            skipped: list = []
+            if root is not None:
+                line = lambda name: ((ds.facet_row("source", name) or {}).get("start") or [None])[0]
+                names = examples_mod.Names(((d.name, d.module or "") for d in ds.decls),
+                                           {m["name"]: m.get("imports") or [] for m in ds.modules}, line)
+                found, skipped = examples_mod.collect(root, [(m["name"], m.get("path") or "") for m in ds.modules
+                                                             if m.get("path")], names)
+                paths = {m["name"]: m.get("path") or "" for m in ds.modules}
+                for name, rows in examples_mod.by_declaration(found).items():
+                    d = ds.by_name[name]
+                    shown = examples_mod.ranked(rows, paths.get(d.module, ""))[:examples_mod.SHOWN]
+                    by_id[d.id] = {"n": len(rows), "x": [
+                        {"file": x.path, "line": x.line, "end": x.end, "statement": x.statement,
+                         **({"doc": x.doc} if x.doc else {})} for x in shown]}
+            self._examples = by_id, {"examples": len(found), "skipped": len(skipped), "declarations": len(by_id)}
+        return self._examples
+
+    def example_shards(self):
+        """(k, shard): `examples/<k>.json`, the examples of the declarations with ids k·NODE_SHARD onwards, as the
+        nodes are sharded: the `commit` their lines are of, and `decls`, declaration id → its examples (`examples`).
+        A shard with none is written all the same, since the page asks for the shard of any declaration."""
+        by_id, _ = self.examples()
+        for k in range(0, len(self.ds.decls), NODE_SHARD):
+            yield k // NODE_SHARD, {"commit": self.ds.commit,
+                                    "decls": {str(i): by_id[i] for i in range(k, k + NODE_SHARD) if i in by_id}}
 
     @staticmethod
     def test_view(t: dict) -> dict:
@@ -648,7 +691,9 @@ class Site:
         return {"declarations": sum(1 for d in self.ds.decls if d.is_project), "modules": self.project_modules,
                 "named": len(self.named), "reviewed": len(reviewed), "accepts": {"people": people, "ai": ai},
                 "problems": len(act["problems"]), "challenges": len(act["challenges"]),
-                "tests": sum(len(self.ev.tests(n)) for n in self.ev.by_decl)}
+                "tests": sum(len(self.ev.tests(n)) for n in self.ev.by_decl),
+                # The library's examples read (scripts/examples.py), and the declarations they test.
+                "examples": self.examples()[1]["examples"], "withExamples": self.examples()[1]["declarations"]}
 
     def meta(self, counts: dict) -> dict:
         s, ds = self.inp.settings, self.ds
@@ -665,5 +710,6 @@ class Site:
                 "imports": [{"name": r["name"], "repo": r["repo"], "commit": r.get("commit"), "records": r["records"]}
                             for r in self.inp.imports],
                 "counts": counts, "areas": self.areas(),
-                "shards": {"nodes": NODE_SHARD, "names": NAME_SHARDS, "standard": STANDARD_SHARDS},
+                "shards": {"nodes": NODE_SHARD, "names": NAME_SHARDS, "standard": STANDARD_SHARDS,
+                           "examples": NODE_SHARD},
                 "built": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}

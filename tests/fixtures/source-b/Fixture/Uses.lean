@@ -19,3 +19,20 @@ theorem IsDouble.unique {n a b : Nat} (ha : IsDouble n a) (hb : IsDouble n b) : 
   unfold IsDouble at *; omega
 
 end Fixture
+
+/-! The library's `example`s, which the site lists under Tests on the page of each declaration their statement
+names. Added to the extractor's fixture for this suite, below everything the dataset describes. -/
+
+namespace Fixture
+
+/-- *test_double_three*: the double of three. -/
+example : double 3 = 6 := by unfold double; omega
+
+-- Doubling, then once more, is tripling.
+private example (n : Nat) (h : IsDouble n (double n)) :
+    double n + n = triple n := double_triple n
+
+end Fixture
+
+open Fixture in
+example : IsSmall 3 ∧ ¬ IsSmall 12 := ⟨isSmall_three, not_isSmall_twelve⟩
