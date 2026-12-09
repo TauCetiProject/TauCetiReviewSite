@@ -21,8 +21,8 @@
   "series": "0.18"
  },
  "hasher": {
-  "meaning": "ltb-meaning/1",
-  "local": "ltb-local/3"
+  "meaning": "ltb-meaning/2",
+  "local": "ltb-local/4"
  },
  "datasets": {
   "keep_days": 30
