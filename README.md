@@ -197,7 +197,9 @@ and `python -m answerer run --dry-run` to see what it would do.
   docstring that heads it and a link to its lines in the source at the commit (the first twelve: those of its own
   file, then of its folder, then the others; and how many there are). The mark counts them apart from the
   recorded tests: an example has no name, so no record lists it, and the build reads them from the sources
-  each time (`scripts/examples.py`; [below](#examples)). Formulas in docstrings and in Voyager's
+  each time (`scripts/examples.py`; [below](#examples)). An example that carries a roadmap Check's tag says which
+  roadmap and target it is a Check of, and **Roadmap Checks** then lists that target's tagged Checks, each
+  "passes" (with its example) or "missing". Formulas in docstrings and in Voyager's
   sentences are typeset, whether written in TeX (`$…$`) or as text with TeX's marks
   (`Θ_L(τ) = ∑_{v ∈ L} exp (π i ‖v‖² τ)`).
 - **A Mathlib declaration** (one of the packages outside Tau Ceti that `review_outside` in the settings
@@ -312,7 +314,8 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
   store to a new hasher, run by hand); `site_data.py`
   (everything a page shows, from evidence-core) and `build_site.py` (writes `_site/`), with `compact.py`
   (the dataset as the build holds it, a row and a file at a time: evidence-core's own way took 17.9 GB);
-  `examples.py` (the library's `example`s and what each tests: [below](#examples)),
+  `examples.py` (the library's `example`s and what each tests: [below](#examples)), `roadmap_checks.py` (the
+  roadmaps' tagged Checks and the examples that carry their tags),
   `standard.py` (the standard review: its three parts, its version, the check an edit must pass, the
   cells of a tick, and which version is current and who approved it), `standard_intake.py` (the bulk
   issue read our way: approvals, writes, edits and restores) and `evidence_intake.py` (our intake:
@@ -332,7 +335,15 @@ the place they stand (namespaces, `open`, the file's imports, its private declar
 the types written for them, and for a field `c.foo` or `(f a).foo` the type the signature of `c` or `f` ends in),
 and the build writes them as `data/examples/<k>.json.gz`, by declaration id as
 `data/nodes/` is sharded: `{"commit", "decls": {id: {"n", "x": [{"file", "line", "end", "statement", "doc"}]}}}`.
-Nothing is recorded in the store, so nothing goes stale, and a page from before the family ignores it. Measured on
+Nothing is recorded in the store, so nothing goes stale, and a page from before the family ignores it.
+An example whose docstring is headed by a tag, `/-- *test_noetherian*: … -/`, is tied to the roadmap Check of that
+tag (`scripts/roadmap_checks.py`, which reads the tagged Checks out of a checkout of TauCetiProject/TauCetiRoadmap
+that the Pages build clones): its entry names the Check's roadmap, target and line (`checks`), its declarations'
+entries the targets (`targets`), and `data/checks.json` lists every tagged Check by target with whether an example
+carries its tag (`passes`) or none does (`missing`), at the roadmaps' commit (`meta.json`, `roadmaps`). Only a tag
+ties the two, letter for letter, and only when one target alone uses it: on 2026-12-09, 2,061 of the roadmaps'
+146,110 Checks had a tag and 161 of the library's 9,991 examples did, 65 of them a Check's. Nothing guesses at the
+rest. Measured on
 the whole library at `9f054df51455` (2026-12-07) against the references Lean wrote when it compiled it (the `.ilean`
 files of Tau Ceti's build cache): 9,822 examples in 2,368 files, none left uncut; of the 17,488 pairs (example,
 declaration its statement refers to) the text finds 92.5%, and 99.9% of what it finds is right. What it misses is

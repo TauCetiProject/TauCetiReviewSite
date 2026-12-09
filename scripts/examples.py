@@ -143,6 +143,8 @@ class Example:
     names: list[str] = field(default_factory=list)
     #: where its statement starts and stops in the file, in characters
     span: tuple[int, int] = (0, 0)
+    #: the roadmap Checks whose tags head its docstring (scripts/roadmap_checks.py)
+    checks: list = field(default_factory=list)
 
 
 @dataclass

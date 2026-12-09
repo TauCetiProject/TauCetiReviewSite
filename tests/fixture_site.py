@@ -33,6 +33,8 @@ from evidence_core.store import Store, default_config  # noqa: E402
 FIXTURES = HERE / "fixtures"
 DATASET = FIXTURES / "dataset-b"
 SOURCE = FIXTURES / "source-b"
+#: A checkout of the roadmaps, as far as their tagged Checks go.
+ROADMAP_CHECKOUT = FIXTURES / "roadmap"
 SETTINGS = {
     "repo": "example/fixture-store", "bulk_issue": 1, "tauceti": "B", "review_outside": ["Init.Data"],
     "library": {"name": "Fixture", "repo": "test/fixture", "root": "Fixture", "docs": "https://example.org/docs"},
@@ -246,7 +248,7 @@ def build(out: Path, budget_mb: int = 950, cap: int = 60, settings: dict | None 
     """The fixture's site in ``out``; ``more`` are records for its store besides the fixture's own."""
     dataset, store, imports = inputs(Path(tempfile.mkdtemp(prefix="fixture-site-")), dataset, more)
     return build_site.build(dataset, store, Path(out), settings or SETTINGS, source=SOURCE, imports=imports,
-                            budget_mb=budget_mb, cap=cap)
+                            budget_mb=budget_mb, cap=cap, roadmaps=ROADMAP_CHECKOUT)
 
 
 if __name__ == "__main__":

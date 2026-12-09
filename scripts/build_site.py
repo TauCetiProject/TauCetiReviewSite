@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the site in _site/: the front end (web/) and the data its pages read (scripts/site_data.py).
 
-  python3 scripts/build_site.py --dataset DIR --source CHECKOUT [--store evidence] [--imports DIR]
+  python3 scripts/build_site.py --dataset DIR --source CHECKOUT [--store evidence] [--imports DIR] [--roadmaps DIR]
                                 [--out _site] [--budget-mb 950]
 
 `--imports` is where `evidence-store fetch-imports` fetched the stores this one imports. The build
@@ -66,9 +66,9 @@ def write_packed(path: Path, data) -> Path:
 
 def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | None = None,
           imports: Path | None = None, web: Path = ROOT / "web", budget_mb: int = 950,
-          cap: int = site_data.CAP) -> dict:
+          cap: int = site_data.CAP, roadmaps: Path | None = None) -> dict:
     started = time.time()
-    site = site_data.Site(site_data.load(dataset, store, imports, source, settings), cap=cap)
+    site = site_data.Site(site_data.load(dataset, store, imports, source, settings, roadmaps), cap=cap)
     if out.exists():
         shutil.rmtree(out)
     if web.exists():
@@ -84,6 +84,11 @@ def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | 
     # from before it does not ask for.
     for k, shard in site.example_shards():
         write_packed(data / "examples" / f"{k}.json", shard)
+    # The roadmaps' tagged Checks, each with the examples that carry its tag: plain JSON, as readers fetch it by its
+    # address; written only when the build was given a checkout of the roadmaps.
+    checks = site.checks_file()
+    if checks:
+        write(data / "checks.json", checks)
     for mi in range(site.project_modules):
         write_packed(data / "m" / f"{mi}.json", site.module_file(mi))
     for mi in range(site.project_modules, len(site.modules)):
@@ -112,11 +117,13 @@ def main(argv: list[str]) -> int:
     p.add_argument("--source", type=Path)
     p.add_argument("--store", type=Path, default=ROOT / "evidence")
     p.add_argument("--imports", type=Path)
+    p.add_argument("--roadmaps", type=Path, help="a checkout of TauCetiProject/TauCetiRoadmap, for its tagged Checks")
     p.add_argument("--out", type=Path, default=ROOT / "_site")
     p.add_argument("--budget-mb", type=int, default=950)
     a = p.parse_args(argv)
     try:
-        result = build(a.dataset, a.store, a.out, load_settings(), a.source, a.imports, budget_mb=a.budget_mb)
+        result = build(a.dataset, a.store, a.out, load_settings(), a.source, a.imports, budget_mb=a.budget_mb,
+                       roadmaps=a.roadmaps)
     except (SiteTooLarge, site_data.HasherMismatch) as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1

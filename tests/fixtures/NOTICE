@@ -4,5 +4,7 @@ test/fixture-b/Fixture/Basic.lean laid over it): its version B, which dataset-b 
 Apache-2.0 (the LICENSE files of those repositories). voyager/messages.json is three posts in the form
 of Voyager's on the Lean Zulip, shortened. Three `example`s were added at the end of
 source-b/Fixture/Uses.lean for this suite (scripts/examples.py reads them): they are not the extractor's.
+roadmap/ is two READMEs written for this suite in the form of TauCetiProject/TauCetiRoadmap's (scripts/roadmap_checks.py
+reads their tagged Checks).
 docs/ holds four declarations' entries cut from Tau Ceti's API docs (https://taucetiproject.org/docs, built by
 doc-gen4 from TauCetiProject/TauCeti, Apache-2.0) as they were on 2026-10-26, each in a page of its own.

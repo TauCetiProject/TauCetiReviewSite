@@ -59,6 +59,13 @@ jobs:
           git -C "$RUNNER_TEMP/TauCeti" fetch -q --depth 1 https://github.com/TauCetiProject/TauCeti "$commit"
           git -C "$RUNNER_TEMP/TauCeti" checkout -q FETCH_HEAD
           evidence-store fetch-imports --store evidence --out "$RUNNER_TEMP/imports"
+      # The roadmaps as they are now, read as text for their tagged Checks (scripts/roadmap_checks.py), which the
+      # library's examples are tied to by their tags. Without them the site is built all the same, and says nothing
+      # of the Checks.
+      - name: The roadmaps, for their tagged Checks
+        run: |
+          git clone -q --depth 1 https://github.com/TauCetiProject/TauCetiRoadmap "$RUNNER_TEMP/TauCetiRoadmap" \
+            || { rm -rf "$RUNNER_TEMP/TauCetiRoadmap"; echo "::warning::the roadmaps could not be cloned: the site is built without their Checks"; }
       - name: No signature prints a binder without its type
         run: python scripts/check_signatures.py --dataset "$RUNNER_TEMP/dataset" --offline
       # The build once held the whole dataset in memory: 17.9 GB at 2a9233e5be32 (2026-11-27, 642,550 declarations),
@@ -68,7 +75,7 @@ jobs:
       # so it runs without swap. That grows with the library: measure again (`/usr/bin/time -v`) should a build be
       # killed here.
       - name: Build
-        run: python scripts/build_site.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" --imports "$RUNNER_TEMP/imports" --out _site
+        run: python scripts/build_site.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" --imports "$RUNNER_TEMP/imports" --roadmaps "$RUNNER_TEMP/TauCetiRoadmap" --out _site
       - name: The browser check, on the build
         run: python tests/validate_site.py --site _site --smoke
       - uses: actions/upload-pages-artifact@v3

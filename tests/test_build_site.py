@@ -20,6 +20,10 @@ from evidence_core.dataset import Dataset  # noqa: E402
 
 OUT: Path
 RESULT: dict
+#: The roadmap Check the fixture's first example carries the tag of, as its entry names it.
+CHECK = {"tag": "test_double_three", "roadmap": "Doubling", "target": "1.1 The double of a number",
+         "file": "TauCetiRoadmap/Doubling/README.md", "line": 15,
+         "url": "https://github.com/TauCetiProject/TauCetiRoadmap/blob/main/TauCetiRoadmap/Doubling/README.md#L15"}
 
 
 def setUpModule():
@@ -120,14 +124,15 @@ class MetaTests(unittest.TestCase):
         self.assertEqual(double["n"], 2)
         self.assertEqual(double["x"], [
             {"file": "Fixture/Uses.lean", "line": 28, "end": 29, "statement": "example : double 3 = 6",
-             "doc": "*test_double_three*: the double of three."},
+             "doc": "*test_double_three*: the double of three.", "checks": [CHECK]},
             {"file": "Fixture/Uses.lean", "line": 32, "end": 33,
              "statement": "example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n",
-             "doc": "Doubling, then once more, is tripling."}])
+             "doc": "*test_shared*: doubling, then once more, is tripling."}])
+        self.assertEqual(double["targets"], ["TauCetiRoadmap/Doubling/README.md#L8"])
         # what its proof uses (`double_triple`) is not what it tests; `open Fixture in` gives the last one its names
         small = shard["decls"][ids["Fixture.IsSmall"]]
-        self.assertEqual((small["n"], small["x"][0]["statement"], "doc" in small["x"][0]),
-                         (1, "example : IsSmall 3 ∧ ¬ IsSmall 12", False))
+        self.assertEqual((small["n"], small["x"][0]["statement"], small["x"][0]["line"], small["x"][0]["end"]),
+                         (1, "example : IsSmall 3 ∧ ¬ IsSmall 12", 37, 39))
         # the lines are the source's
         source = (fixture_site.SOURCE / "Fixture/Uses.lean").read_text(encoding="utf-8").split("\n")
         for x in double["x"]:
@@ -136,6 +141,39 @@ class MetaTests(unittest.TestCase):
         # nothing else of the site's data says anything of them: no record, no test, no entry
         self.assertNotIn("examples", json.dumps(data("activity.json")))
         self.assertEqual(m["counts"]["tests"], 1)
+
+    def test_an_example_is_tied_to_the_roadmap_check_whose_tag_it_carries(self):
+        # (2026-12-09) Only a tag ties an example to a roadmap Check, letter for letter, and only when one target alone
+        # uses the tag (scripts/roadmap_checks.py). The fixture's roadmaps have 7 Checks, 5 of them tagged.
+        m, checks = data("meta.json"), data("checks.json")
+        self.assertEqual(m["roadmaps"], {"repo": "TauCetiProject/TauCetiRoadmap", "commit": "", "checks": 7, "tagged": 5,
+                                         "targets": 3, "examples": 2, "passing": 3})
+        self.assertEqual((checks["repo"], checks["library"]), ("TauCetiProject/TauCetiRoadmap", "B"))
+        target = checks["targets"]["TauCetiRoadmap/Doubling/README.md#L8"]
+        self.assertEqual((target["roadmap"], target["target"], target["line"]), ("Doubling", "1.1 The double of a number", 8))
+        self.assertEqual([(c["tag"], c["line"], c["state"], [x["line"] for x in c.get("examples", [])]) for c in target["checks"]],
+                         [("test_double_three", 15, "passes", [28]), ("test_double_zero", 16, "missing", []),
+                          ("Double.test_small", 18, "passes", [37]), ("test_twelve", 18, "passes", [37])])
+        # a tag two targets use ties nothing, though an example carries it; a mention and a code block give no tag
+        shared = [c for t in checks["targets"].values() for c in t["checks"] if c["tag"] == "test_shared"]
+        self.assertEqual([c["state"] for c in shared], ["missing", "missing"])
+        tags = {c["tag"] for t in checks["targets"].values() for c in t["checks"]}
+        self.assertFalse(tags & {"test_double_mentioned", "test_in_a_code_block", "Computation"})
+        shard = data("examples/0.json")
+        small = shard["decls"][str(node_id("Fixture.IsSmall"))]
+        self.assertEqual([c["tag"] for c in small["x"][0]["checks"]], ["Double.test_small", "test_twelve"])
+        self.assertNotIn("checks", shard["decls"][str(node_id("Fixture.triple"))]["x"][0])
+        self.assertNotIn("targets", shard["decls"][str(node_id("Fixture.triple"))])
+
+    def test_without_the_roadmaps_nothing_is_said_of_their_checks(self):
+        dataset, store, imports = fixture_site.inputs(OUT / "noroadmaps")
+        out = OUT / "site-noroadmaps"
+        build_site.build(dataset, store, out, fixture_site.SETTINGS, source=fixture_site.SOURCE, imports=imports)
+        m = data("meta.json", out)
+        self.assertNotIn("roadmaps", m)
+        self.assertFalse((out / "data" / "checks.json").exists())
+        text = json.dumps(data("examples/0.json", out))
+        self.assertTrue("checks" not in text and "targets" not in text)
 
     def test_a_declaration_is_given_its_first_examples_and_told_how_many_there_are(self):
         dataset, store, imports = fixture_site.inputs(OUT / "more")
