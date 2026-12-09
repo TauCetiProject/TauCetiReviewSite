@@ -185,6 +185,8 @@ def brief(item: Any, decl: dict, thread: list[dict], commit: str, library_repo: 
         f"Written by {who(r.get('by') or {})}, on {r.get('at', '')[:10]}, about the library at commit "
         f"{((r.get('subject') or {}).get('commit') or '')[:12]}."
         + ("" if item.view.get("status") == "current" else
+           " It was keyed under an earlier hash rule (ltb-meaning/1), so whether the declaration changed since is not"
+           " known: judge it as it is now." if item.view.get("status") == "incomparable" else
            f" The declaration has changed since ({item.view.get('status')}): judge it as it is now."),
         untrusted("report", r.get("text", ""), nonce),
     ]
