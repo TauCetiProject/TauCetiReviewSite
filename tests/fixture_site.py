@@ -243,12 +243,36 @@ def inputs(tmp: Path, dataset: Path = DATASET, more: list[dict] = (),
     return dataset, tmp / "evidence", tmp / "imports"
 
 
+def suggestions(tmp: Path) -> Path:
+    """A file of suggested Checks as scripts/check_suggestions.py writes it, for the fixture: one to show (the
+    example whose tag two targets use, suggested for the Check of the roadmap Doubling that has that tag); and five
+    not to show: of too little confidence, rejected by the second model, about a statement or a Check that reads
+    otherwise now, and about an example a tag ties already."""
+    import check_suggestions as cs
+    shared = "example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n"
+    doubling = "TauCetiRoadmap/Doubling/README.md"
+    check = lambda text: {"readme": doubling, "hash": cs.digest(text), "line": 1}
+    even = check("The double of a number is even.")
+    row = lambda statement, c, confidence=95, second="accept": {
+        "file": "Fixture/Uses.lean", "statement": cs.digest(statement), "line": 1, "choice": 0, "check": c,
+        "confidence": confidence, "reason": "Both say that doubling and adding once more is tripling.", "second": second}
+    rows = [{"spec": cs.SPEC, "model": cs.MODEL, "second": cs.SECOND},
+            row("example : IsSmall 3 ∧ ¬ IsSmall 12", even),  # tied by its tags: never suggested for
+            row(shared + " and more", even), row(shared, check("A Check since rewritten.")),
+            row(shared, even, confidence=40), row(shared, even, second="reject"),
+            row(shared, check("*test_shared*: doubling, then once more, is tripling."))]
+    path = tmp / "check-suggestions.jsonl"
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
 def build(out: Path, budget_mb: int = 950, cap: int = 60, settings: dict | None = None,
           dataset: Path = DATASET, more: list[dict] = ()) -> dict:
     """The fixture's site in ``out``; ``more`` are records for its store besides the fixture's own."""
-    dataset, store, imports = inputs(Path(tempfile.mkdtemp(prefix="fixture-site-")), dataset, more)
+    tmp = Path(tempfile.mkdtemp(prefix="fixture-site-"))
+    dataset, store, imports = inputs(tmp, dataset, more)
     return build_site.build(dataset, store, Path(out), settings or SETTINGS, source=SOURCE, imports=imports,
-                            budget_mb=budget_mb, cap=cap, roadmaps=ROADMAP_CHECKOUT)
+                            budget_mb=budget_mb, cap=cap, roadmaps=ROADMAP_CHECKOUT, suggestions=suggestions(tmp))
 
 
 if __name__ == "__main__":

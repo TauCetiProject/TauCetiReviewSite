@@ -301,7 +301,7 @@ def review(browser, url, errors):
            and box.locator(".tests-list details.examples-box").count() == 0, "the examples in the library, a group after the tests")
     expect(ex.locator(".example .lean pre").all_inner_texts() == ["example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n"],
            "an example's statement, as it is written")
-    expect(ex.locator(".example a").get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L32-L33"
+    expect(ex.locator(".example a").first.get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L32-L33"
            and "doubling, then once more, is tripling." in ex.locator(".example .line").inner_text(),
            "its comment, and a link to its lines in the source at the commit")
     box.locator(".offer button", has_text="Suggest an improvement").click()
@@ -1346,6 +1346,7 @@ def examples_in_the_library(browser, url, errors):
     expect(group.count() == 1 and not group.evaluate("d => d.open")
            and "roadmap checks · 3 of 4 tagged checks have an example" in " ".join(group.locator("summary").inner_text().lower().split()),
            "Roadmap Checks: a group after the examples, closed, saying how many have an example")
+    expect(ex.locator(".suggestion").count() == 0, "an example a tag ties has no suggestion")
     group.locator("summary").click()
     expect(group.locator(".target > .line a").first.get_attribute("href") == road + "#L8", "the target, linked to its heading")
     expect([" ".join(t.split()) for t in group.locator(".check-row").all_inner_texts()] ==
@@ -1355,9 +1356,25 @@ def examples_in_the_library(browser, url, errors):
     expect(group.locator(".check-row .pass").count() == 3 and group.locator(".check-row .fail").count() == 1
            and group.locator(".check-row a").first.get_attribute("href") == road + "#L15", "each tag linked to its line")
     page = visit(browser, url, "#/d/Fixture.triple", errors)
-    expect(page.locator("details.examples-box").count() == 1 and page.locator("details.checks-box").count() == 0
-           and "roadmap check" not in page.locator(".review").inner_text(),
-           "an example whose tag two targets use is tied to none, and no Checks are listed")
+    # A Check an AI model suggested the example is, where no tag ties it (scripts/check_suggestions.py): said as a
+    # suggestion, in other words and another style, and never as a state (the owner's choice of 2026-12-09).
+    note = page.locator("details.examples-box .example .suggestion")
+    expect(note.count() == 1 and " ".join(note.inner_text().split()) ==
+           "possibly roadmap check: Doubling §1.2 Doubling and tripling ↗ — doubling, then once more, is tripling. (suggested, not confirmed)"
+           and note.locator("a").get_attribute("href") == road + "#L22" and "AI model" in note.get_attribute("title"),
+           "a suggested Check: 'possibly roadmap check', its text in short, marked as a suggestion, linked to its line")
+    expect(page.locator("details.examples-box .example .line").inner_text().count("roadmap check:") == 1
+           and note.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
+           and note.evaluate("e => getComputedStyle(e).borderTopStyle") == "dashed",
+           "and not in the words or the style of a tie")
+    group = page.locator("details.checks-box")
+    expect("roadmap checks · 1 possibly covered" in " ".join(group.locator("summary").inner_text().lower().split()),
+           "Roadmap Checks: what is possibly covered, counted apart")
+    group.locator("summary").click()
+    expect([" ".join(t.split()) for t in group.locator(".check-row").all_inner_texts()] ==
+           ["possibly covered · doubling, then once more, is tripling. · by Uses.lean, lines 32–33 ↗ (suggested, not confirmed)"]
+           and group.locator(".check-row .pass").count() == 0 and group.locator(".check-row .fail").count() == 0,
+           "a suggested Check: 'possibly covered by' its example, and no state")
     # Data with no roadmaps: none asked for, and the examples as they were.
     seen = []
     def bare(page):

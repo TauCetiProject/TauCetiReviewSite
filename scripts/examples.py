@@ -146,6 +146,8 @@ class Example:
     span: tuple[int, int] = (0, 0)
     #: the roadmap Checks whose tags head its docstring (scripts/roadmap_checks.py)
     checks: list = field(default_factory=list)
+    #: the roadmap Check a model suggested it is, when no tag ties it (scripts/check_suggestions.py)
+    suggested: dict | None = None
     #: the first and last line of its statement, from 1
     lines: tuple[int, int] = (0, 0)
     #: whether `names` is what Lean recorded (scripts/example_references.py), and not what the text gives
