@@ -222,6 +222,23 @@ class Collect(unittest.TestCase):
         self.assertEqual(list(by), ["Lib.foo"])
         self.assertEqual([e.path for e in examples.ranked(by["Lib.foo"], "Lib/M.lean")], ["Lib/M.lean", "Lib/Defs.lean"])
 
+    def test_a_file_it_fails_on_is_skipped_and_said(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "A.lean").write_text("example : foo = 1 := rfl\n", encoding="utf-8")
+            (root / "B.lean").write_text("example : foo = 2 := rfl\n", encoding="utf-8")
+
+            class Failing(Names):
+                def find(self, name, module, before=0):
+                    if module == "A":
+                        raise RecursionError("too deep")
+                    return super().find(name, module, before)
+            names = Failing([("foo", "Defs")], {"A": ["Defs"], "B": ["Defs"], "Defs": []})
+            found, skipped = examples.collect(root, [("A", "A.lean"), ("B", "B.lean")], names)
+        self.assertEqual([(e.path, e.names) for e in found], [("B.lean", ["foo"])])
+        self.assertEqual([(s.path, s.line, s.why) for s in skipped],
+                         [("A.lean", 0, "its examples could not be read: RecursionError: too deep")])
+
     def test_its_own_file_first_then_its_folder_then_the_others(self):
         ex = lambda path, line: examples.Example(path, line, line, "example : True")
         rows = [ex("B/Far.lean", 1), ex("A/Sub/Deep.lean", 9), ex("A/Near.lean", 5), ex("A/Own.lean", 30), ex("A/Own.lean", 4)]

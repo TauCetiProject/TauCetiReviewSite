@@ -565,7 +565,8 @@ def read(path: str, text: str, module: str = "") -> tuple[list[tuple[Example, Sc
 def collect(source: Path, modules: Iterable[tuple[str, str]], names: Names) -> tuple[list[Example], list[Skipped]]:
     """Every example of the library's files, given as (module, path relative to the checkout ``source``), each with
     the declarations of the library its statement names; and those whose statement could not be cut. A file that is
-    not there gives none."""
+    not there gives none; neither does one this module fails on, which is said among the skipped (its line 0), so
+    that a file it cannot read costs the site that file's examples and not its build."""
     examples, skipped = [], []
     for module, path in modules:
         try:
@@ -574,11 +575,15 @@ def collect(source: Path, modules: Iterable[tuple[str, str]], names: Names) -> t
             continue
         if b"example" not in raw:
             continue
-        found, missed = read(path, raw.decode("utf-8", errors="replace"), module)
+        try:
+            found, missed = read(path, raw.decode("utf-8", errors="replace"), module)
+            for ex, scope, code in found:
+                ex.names = scope.resolve(code, names)
+        except Exception as e:  # noqa: BLE001
+            skipped.append(Skipped(path, 0, f"its examples could not be read: {type(e).__name__}: {e}"))
+            continue
         skipped += missed
-        for ex, scope, code in found:
-            ex.names = scope.resolve(code, names)
-            examples.append(ex)
+        examples += [ex for ex, _, _ in found]
     return examples, skipped
 
 
