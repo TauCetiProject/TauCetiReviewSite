@@ -17,7 +17,9 @@ tests/test_standard.py, which its tests hold too, pins the copies equal.
 
 An edit goes live as soon as it passes `check`, so the check is all that stands between an agent and the
 text every reader sees. It asks that the three parts are there, that a test the text lists exists, and
-that an edit says what it changes and loses no reference, test or example Check without a stated reason.
+that the text keeps to its budget of words and bullets, and that an edit says what it changes and loses no
+reference, test or example Check without a stated reason, a test the page keeps under Tests aside. An edit of a
+text already over its budget may stay over it, so that one can be cut down in steps, but not by more.
 A reference that is only reworded counts as kept, by how alike the two read, and so does one with more
 said after it, since the new text then holds the old. A reference keeps one of the parent's by likeness,
 or else two tags of the Stacks Project, which read alike, would let an edit drop either; one that holds
@@ -37,7 +39,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Callable, Sequence
+from typing import Callable, Collection, Sequence
 
 SPEC = "tauceti-standard/1"
 #: The part headings, each a line of its own, in this order.
@@ -51,6 +53,13 @@ IDENT = r"[^\W\d][\w'!?]*"
 BULLET = re.compile(r"^[-*+][ \t]+(\S.*)$")
 TEST = re.compile(rf"^`({IDENT}(?:\.[\w'!?]+)*)`")
 CHECK = re.compile(r"^Check\s+\*([^*]+)\*")
+#: A text's budget: the words of its prose, What it says and Lean subtleties together, and the bullets of References
+#: and tests. A first version keeps within it, and an edit of a text over it adds nothing to what is over.
+WORDS = 350
+BULLETS = 8
+#: A Markdown link, whose target is not read as words, and a bare address.
+LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+URL = re.compile(r"<?https?://\S+")
 #: A cell: its axis alone, `axis n/a`, or `axis=state`.
 CELL = re.compile(r"^([^\s=]+)(?:\s*=\s*(\S+)|\s+(n/a))?$")
 CELL_STATES = {"checked": "checked", "na": "na", "n/a": "na"}
@@ -145,6 +154,39 @@ def items(text: str) -> Items:
     return Items(references, tests, checks)
 
 
+def words(body: str) -> int:
+    """How many words a body has: its whitespace-separated pieces with a letter or a digit, a link counted by its
+    text and an address not at all, so that a link to a commit costs no more than its name."""
+    body = URL.sub(" ", LINK.sub(r"\1", body))
+    return sum(1 for piece in body.split() if any(c.isalnum() for c in piece))
+
+
+def size(text: str) -> tuple[int, int] | None:
+    """The words of a text's prose and the bullets of its References and tests, or None when its parts are
+    wrong."""
+    bodies, _ = parts(text)
+    return None if bodies is None else (words(bodies[0]) + words(bodies[2]), len(bullets(bodies[1])))
+
+
+def over(text: str, parent: str | None = None) -> list[str]:
+    """Where `text` is over its budget (`WORDS`, `BULLETS`): a first version may not be, and an edit may be only
+    where its parent was, and by no more than its parent was."""
+    now, was = size(text), size(parent) if parent is not None else None
+    if now is None:
+        return []
+    problems = []
+    for k, (limit, what, where) in enumerate(((WORDS, "words", "What it says and Lean subtleties together"),
+                                              (BULLETS, "bullets", "References and tests"))):
+        if now[k] <= limit or was is not None and now[k] <= was[k]:
+            continue
+        if was is None:
+            problems.append(f"{where} has {now[k]} {what}, over the {limit} a text may have: cut it down")
+        else:
+            problems.append(f"{where} has {now[k]} {what}, over the {limit} a text may have, and its parent had "
+                            f"{was[k]}: an edit of a text over its budget cuts it down, and does not add to it")
+    return problems
+
+
 def squash(text: str) -> str:
     """Text as references are compared: in lowercase, with only its letters, digits and spaces."""
     return "".join(c for c in " ".join(text.lower().split()) if c.isalnum() or c == " ")
@@ -220,14 +262,15 @@ def mentions(item: str, name: str) -> bool:
     return re.search(rf"(?<![\w'!?.]){re.escape(name)}(?![\w'!?]|\.\w)", item) is not None
 
 
-def losses(old: Items, new: Items, dropped: Sequence[tuple[str, str]]) -> list[str]:
+def losses(old: Items, new: Items, dropped: Sequence[tuple[str, str]], listed: Collection[str] = ()) -> list[str]:
     """What `new` leaves out of `old` that no `dropped` line names, with a reason: a test or a Check is
     named by a line whose item holds its name or tag, a reference by one whose item reads alike. A
-    reference is not left out while a new one keeps it (`kept`)."""
+    reference is not left out while a new one keeps it (`kept`), and a test is not while the declaration's
+    page lists it under Tests (`listed`)."""
     said = [item for item, why in dropped if why.strip()]
     ask = "keep it, or give the reason on a `Dropped:` line that names it"
     problems = [f"the edit drops the test `{name}`: {ask}" for name in dict.fromkeys(old.tests)
-                if name not in new.tests and not any(mentions(item, name) for item in said)]
+                if name not in new.tests and name not in listed and not any(mentions(item, name) for item in said)]
     problems += [f"the edit drops the Check *{tag}*: {ask}" for tag in dict.fromkeys(old.checks)
                  if tag not in new.checks and not any(mentions(item, tag) for item in said)]
     refs = distinct(old.references)
@@ -238,12 +281,15 @@ def losses(old: Items, new: Items, dropped: Sequence[tuple[str, str]]) -> list[s
 
 
 def check(text: str, parent: str | None = None, dropped: Sequence[tuple[str, str]] = (),
-          exists: Callable[[str], bool] = lambda n: True, note: str | None = None) -> list[str]:
+          exists: Callable[[str], bool] = lambda n: True, note: str | None = None,
+          listed: Collection[str] = (), budget: bool = True) -> list[str]:
     """What stops `text` becoming the review, as problems; none means it passes. Its three parts must be
-    there, and each test it lists must exist (`exists`). An edit, which has the `parent` text it replaces,
-    must also change something, carry a `note` saying what it adds or changes, and lose no test, example
-    Check or reference of the parent unless a (item, reason) pair in `dropped` names it. The items are
-    compared only when the parts are right: with a part missing, every item would be a loss."""
+    there, each test it lists must exist (`exists`), and it must keep to its budget (`over`), unless `budget`
+    is off, as for a restore. An edit, which has the `parent` text it replaces, must also change something,
+    carry a `note` saying what it adds or changes, and lose no test, example Check or reference of the parent
+    unless a (item, reason) pair in `dropped` names it; a test the page lists under Tests (`listed`) may go
+    without one, since the page keeps it. The items are compared only when the parts are right: with a part
+    missing, every item would be a loss."""
     bodies, problems = parts(text)
     if parent is not None:
         if not (note or "").strip():
@@ -255,7 +301,9 @@ def check(text: str, parent: str | None = None, dropped: Sequence[tuple[str, str
         problems += [f"the test `{name}` is not a declaration that exists" for name in dict.fromkeys(new.tests)
                      if not exists(name)]
         if parent is not None:
-            problems += losses(items(parent), new, dropped)
+            problems += losses(items(parent), new, dropped, listed)
+        if budget:
+            problems += over(text, parent)
     return problems
 
 

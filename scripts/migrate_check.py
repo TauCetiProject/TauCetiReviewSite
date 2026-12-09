@@ -723,7 +723,7 @@ def review_problems(review: str, bundle: dict, source: Path | None = None) -> li
                         "written once as one, `\\t` of `\\theta`, `\\f` of `\\frac`. Add the result with "
                         "`migrate_write.py add`, which needs nothing escaped")
     gone = {t.get("test") for t in bundle.get("tests") or [] if t.get("result") == "missing"}
-    problems += standard.check(review, exists=lambda name: name not in gone)
+    problems += standard.check(review, exists=lambda name: name not in gone, budget=False)  # the prompt sets its own length
     texts = sources(bundle)
     problems += follows(review, bundle) + listed(review, bundle, texts, source) + unsupported(review, texts)
     problems += unlinked(review, texts)

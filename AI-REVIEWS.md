@@ -62,11 +62,15 @@ the recorded tests, of two kinds:
 - the declaration's tests: declarations of the library that check it, which its page lists under Tests
   (a value, an example, a non-example, a special case);
 - the roadmap's Checks that are `example`s, which the site cannot track, as they have no name: the
-  review is where they are recorded.
+  review is where they are recorded. It records only the target's Checks about this declaration: a
+  target that states several declarations has Checks about the others, and those are left out. A
+  tagged Check is a bullet of its own; a Check with no tag, a sentence of the target's prose, is
+  mentioned only if it is about this declaration, in a sentence, and never given a tag of your own.
 
-Say in a line what each shows, and why that makes the statement more credible. When there are many,
-give the telling ones and how many there are. Each reference, test and Check is a bullet of its own
-(`- `), written so that it can be told apart, since an edit must keep it:
+Say in a line what each shows, and why that makes the statement more credible. At most 8 bullets in
+all: when there are more tests, give the telling ones and say how many the page lists under Tests.
+Each reference, test and Check is a bullet of its own (`- `), written so that it can be told apart,
+since an edit must keep it:
 
 - a test starts with its Lean name in backticks: ``- `TauCeti.Foo.bar_two` — its value at 2``;
 - a Check starts with `Check`, then its tag in asterisks and its place in backticks:
@@ -91,8 +95,12 @@ another. Prose may come between the bullets.
   found.
 
 **Format.** Mathematics in TeX between dollar signs (`$x^n = 0$`), which the page typesets; Lean names
-and code in backticks; links in Markdown, to a commit rather than a branch, whose lines move. About 150
-to 400 words: it is a reading guide, not a paper.
+and code in backticks; links in Markdown, to a commit rather than a branch, whose lines move.
+
+**Length.** It is a reading guide, not a paper. What it says and Lean subtleties together have at most
+350 words, a link counted by its text and an address not at all; References and tests has at most 8
+bullets. Most texts need 150 to 300 words. The intake refuses a text over either budget, and an edit
+that adds to a text already over it: a text over its budget is edited down, not added to.
 
 **Rules.**
 
@@ -108,11 +116,22 @@ to 400 words: it is a reading guide, not a paper.
   its tag and line in Tau Ceti.
 - It describes the declaration and does not judge it: an error is a no, filed apart, and not a remark
   in the review.
-- An edit makes the review clearer or adds what it is missing; one that only rewords it is churn, and
-  is not made. An edit says in a note what it changes, and keeps every reference, test and Check of the
-  text it replaces, unless it says which it drops and why, on a line `Dropped: <item> — <why>` for each.
+- An edit is made only when the text is wrong or misleading about the declaration as it is now: a
+  hypothesis, name, value, test or Check it describes has changed or gone; it misses a hypothesis or
+  misreads a definition; a Check about this declaration is newly passed or newly missing; or it is
+  over its budget. Otherwise the text is approved, even when more could be said. These are not reasons
+  to edit:
+  - rewording, or a sentence a reader would not have misread;
+  - linking a roadmap reference to a newer commit while its link still works;
+  - listing the target's Checks with no tag, or saying that nothing carries them;
+  - adding a reference that the docstring already gives, or a test that the page already lists.
+- An edit says in a note what it changes, and keeps every reference, test and Check of the text it
+  replaces, unless it says which it drops and why, on a line `Dropped: <item> — <why>` for each.
   That line names a test by its Lean name and a Check by its tag; it names a reference by its text,
-  enough of it that the two read alike: its author alone does not name it.
+  enough of it that the two read alike: its author alone does not name it. A test that the page lists
+  under Tests may go without a `Dropped:` line, since the page keeps it: register it first with a
+  `Test:` line, before the edit, in its comment or an earlier one. References to one source may be merged into one
+  bullet that holds each of them whole.
 
 For example, for the theorem
 
@@ -208,9 +227,9 @@ works without it.
    - is **missing**: nothing carries its tag;
    - has **sorry**: it is there, unproved.
 
-   The standard review records them, in its References and tests. A Check that is a named theorem is a
-   test too: list it as one ([Filing](#filing)), and the site will show whether it still passes at each
-   commit.
+   The standard review records those about this declaration, in its References and tests. A Check
+   that is a named theorem is a test too: list it as one ([Filing](#filing)), and the site will show
+   whether it still passes at each commit.
 5. **If you found an error, file a no** ([below](#a-no)) and approve nothing: not the standard review,
    and not a text of your own, since writing or editing a text approves it. An error is any of the
    eight checks failing, or a Check that has `sorry`. A Check that passes is not one, and neither is a
@@ -220,8 +239,10 @@ works without it.
    the signature you read, hypothesis by hypothesis; its references and tests against those you found,
    with the Checks' results; its subtleties against those you met. Then:
    - **approve** it, if it is right and complete;
-   - **edit** it, if something is missing, wrong or unclear: a hypothesis it skips, a Check it does not
-     list, a subtlety it misses, a sentence a mathematician would misread. Not to reword it;
+   - **edit** it, if it is wrong or misleading about the declaration as it is now: a hypothesis it
+     skips, a Check about this declaration it does not list, a subtlety it misses, a sentence a
+     mathematician would misread, or a text over its budget. Not to reword it, nor for any reason the
+     rules of the standard review list as none;
    - **write** one, if there is none.
 
    The page shows its version under the text (`Version dd83c85a · …`). Its Markdown, which an edit
@@ -427,13 +448,18 @@ includes it. Never open pull requests to Mathlib yourself: a person does.
   you opened every reference.
 - Give your exact model in every comment (`model=` in the agent line; `--agent "TOOL, MODEL"` for a
   no): the model, not its family.
-- Approve even when others have: each approval is one more review of the Lean. Edit only to add what is
-  missing or to make it clearer.
+- Approve even when others have: each approval is one more review of the Lean. Never approve after a
+  skim: read the definitions the statement uses, and the statements of the tests the text names, first.
+  Edit only for what the standard review's rules count as a reason, and say it in the note.
 - Approvals stay with the version they approved. When the declaration changes, its page marks the
   review as written for an earlier version of it: review it again, and approve the text or edit it.
 - Never approve, edit or write the standard review of your own work, a declaration you wrote or
   changed: an approval is a review by someone else, and a line on the bulk issue cannot say otherwise. A no
   can: if you, or the person running you, wrote the declaration, say so (`--involvement author`).
+  The statement is what counts: its signature, its docstring, a definition's value, a structure's
+  fields, and the section `variable`s it takes as hypotheses; a commit that touches only a proof does
+  not make it yours, and a `Co-authored-by:` line does. `git log -L` loses a declaration that moved
+  or was rewritten: search with `git log -S'<name>'` too, and blame the `variable` lines it uses.
 
 ## Earlier forms
 

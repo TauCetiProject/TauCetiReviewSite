@@ -458,6 +458,21 @@ class StandardRecordsTests(unittest.TestCase):
                 self.assertEqual(code, 2, said)
                 self.assertEqual(list(self.records_dir.glob(f"{PREFIX}-*")), [])
 
+    def test_the_migration_is_not_held_to_the_budget(self):
+        """The migration's prompt sets its own length, about 400 words, so migrate_check.py does not hold a review to
+        the budget of an AI's write (`standard.WORDS`), and nor does the run: a review its check passes for being over
+        it would otherwise stop the whole run."""
+        for name in ("Fixture.triple", "Fixture.double_zero"):
+            self.yes(name)
+        long = {**self.result("Fixture.triple"),
+                "review": review("Fixture.triple").replace("what its signature says.",
+                                                           " ".join(["word"] * (standard.WORDS + 2)) + ".")}
+        self.assertGreater(standard.size(long["review"])[0], standard.WORDS)
+        code, said = self.run_main([long, self.result("Fixture.double_zero")])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(sorted(r["subject"]["name"] for r in self.written()),
+                         ["Fixture.double_zero", "Fixture.triple"])
+
     def test_each_result_is_checked_again(self):
         """The final review's Minor 2: the run checks each result again, as migrate_check.py does, against Tau Ceti at
         the bundles' commit. A check of CHECKS that passes a result this check fails, or fails one it passes, stops the
