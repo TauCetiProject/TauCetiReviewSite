@@ -61,8 +61,10 @@ the recorded tests, of two kinds:
 
 - the declaration's tests: declarations of the library that check it, which its page lists under Tests
   (a value, an example, a non-example, a special case);
-- the roadmap's Checks that are `example`s, which the site cannot track, as they have no name: the
-  review is where they are recorded. It records only the target's Checks about this declaration: a
+- the roadmap's Checks that are `example`s. An `example` has no name, so no record can be about one;
+  the page lists the library's examples whose statement names the declaration, under Tests ("Examples in
+  the library", read from the sources at each build), but it does not know which of them is which
+  Check, or whether a Check is missing: the review is where the Checks are recorded. It records only the target's Checks about this declaration: a
   target that states several declarations has Checks about the others, and those are left out. A
   tagged Check is a bullet of its own; a Check with no tag, a sentence of the target's prose, is
   mentioned only if it is about this declaration, in a sentence, and never given a tag of your own.

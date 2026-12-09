@@ -292,6 +292,18 @@ def review(browser, url, errors):
     test.locator("summary").click()
     page.wait_for_function("document.querySelector('.tests-list details.test .lean pre')")
     expect("= 6" in test.locator(".lean pre").inner_text(), "which opens to its statement, as the docs show it")
+    # The library's examples whose statement names it (scripts/examples.py), after its recorded tests and apart from
+    # them: counted in the mark, each its statement as written and a link to its lines at the commit (2026-12-09).
+    expect("1 test that passes · 1 example in the library" in " ".join(box.locator(".mark.tally.tested .who").inner_text().split()),
+           "Tested by: the recorded test, and the library's example, counted apart")
+    ex = box.locator("details.examples-box")
+    expect(ex.count() == 1 and ex.evaluate("d => d.open") and "examples in the library · 1" in " ".join(ex.locator("summary").inner_text().lower().split())
+           and box.locator(".tests-list details.examples-box").count() == 0, "the examples in the library, a group after the tests")
+    expect(ex.locator(".example .lean pre").all_inner_texts() == ["example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n"],
+           "an example's statement, as it is written")
+    expect(ex.locator(".example a").get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L32-L33"
+           and "Doubling, then once more, is tripling." in ex.locator(".example .line").inner_text(),
+           "its comment, and a link to its lines in the source at the commit")
     box.locator(".offer button", has_text="Suggest an improvement").click()
     shown.locator("textarea").fill("State it for any semiring.")
     shown.locator("button.send").click()
@@ -1307,6 +1319,44 @@ def fields(browser, url, errors):
     page.wait_for_selector(".tip .fields")
     expect(page.locator(".tip .fields .field pre").all_inner_texts() == ["carrier : Type", "val : Nat", "pos : 0 < self.val"],
            "a name's card lists them too")
+
+
+@check
+def examples_in_the_library(browser, url, errors):
+    """The library's `example`s of a declaration (scripts/examples.py), listed under Tests after its recorded tests
+    (asked for on 2026-12-09): a declaration with examples and no recorded test is tested by them; one with none
+    says what it said; and against the data of a build from before them, the page asks for none and is as it was."""
+    page = visit(browser, url, "#/d/Fixture.IsSmall", errors)
+    box = page.locator(".review")
+    expect(" ".join(box.locator(".mark.tally.tested .who").inner_text().split()) == "1 example in the library"
+           and box.locator(".tests-list details").count() == 0, "tested by an example alone, and no test listed")
+    ex = box.locator("details.examples-box .example")
+    expect(ex.locator(".lean pre").all_inner_texts() == ["example : IsSmall 3 ∧ ¬ IsSmall 12"], "its statement")
+    expect(ex.locator("a").get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L37-L38"
+           and ex.locator("a").inner_text().startswith("Uses.lean, lines 37–38"), "and where it is")
+    page = visit(browser, url, "#/d/Fixture.double", errors)
+    expect(page.locator("details.examples-box .example").count() == 2
+           and "*test_double_three*: the double of three." in page.locator("details.examples-box").inner_text(),
+           "each example, with the docstring that heads it, as text")
+    page = visit(browser, url, "#/d/Fixture.triple_pos", errors)
+    expect(page.locator("details.examples-box").count() == 0 and "No tests yet." in page.locator(".review").inner_text(),
+           "a declaration with no test and no example says so")
+    # A declaration given more than the page lists says how many more there are.
+    def many(shard):
+        for e in shard["decls"].values():
+            e["n"] = e["n"] + 30
+    page = visit(browser, url, "#/d/Fixture.IsSmall", errors, before=edited(("**/data/examples/*.json.gz", many)))
+    expect("31 examples in the library" in page.locator(".mark.tally.tested").inner_text()
+           and "and 30 more examples, not listed here" in page.locator("details.examples-box").inner_text(),
+           "more examples than it lists: how many more")
+    # The data of a build from before: no shards of examples named, none asked for, the page as it was.
+    asked = []
+    def before(page):
+        edited(("**/data/meta.json", lambda m: m["shards"].pop("examples")))(page)
+        page.on("request", lambda r: asked.append(r.url) if "/data/examples/" in r.url else None)
+    page = visit(browser, url, "#/d/Fixture.IsSmall", errors, before=before)
+    expect(not asked and page.locator("details.examples-box").count() == 0
+           and "No tests yet." in page.locator(".review").inner_text(), "against data with no examples: none asked for, none shown")
 
 
 def outside_statements(browser, url, errors):

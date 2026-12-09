@@ -1,8 +1,9 @@
 // The page's data layer (web/data.js) against sites the build wrote, run in Node as the page runs it, with `window`
 // and a `fetch` that answers from a directory as GitHub Pages does: a file as it is on disk, 404 for one that is not
 // there. tests/test_data_js.py builds them: TAU_SITE, the fixture's site as the build writes it; TAU_SITE_BEFORE, the
-// same as a build from before 2026-12-08 wrote it (only the module files packed, and no `packed` in meta.json); and
-// TAU_SITE_PLAIN, every file plain while meta.json still says which are packed, a page and a build that disagree.
+// same as a build from before 2026-12-08 wrote it (only the module files packed, no `packed` in meta.json, and none
+// of the library's examples, which builds read from 2026-12-09); and TAU_SITE_PLAIN, every file plain while
+// meta.json still says which are packed, a page and a build that disagree.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -59,6 +60,34 @@ test('as the build writes it: the packed files are asked for packed, and every o
     assert.ok(asked.some(([p]) => family.test(p) && p.endsWith('.gz')), String(family));
   }
   assert.ok(asked.some(([p]) => p.startsWith('standard/') && p.endsWith('.json')), 'the standard reviews stay plain');
+});
+
+test('the examples of a declaration, from the shard of its id, packed', async () => {
+  const {data, asked} = load(SITE);
+  const id = await data.idOf('Fixture.double');
+  const ex = await data.examples(id);
+  assert.equal(ex.commit, (await data.meta()).library.commit);
+  assert.equal(ex.n, 2);
+  assert.deepEqual(ex.list.map(x => [x.file, x.line, x.end, x.statement]),
+                   [['Fixture/Uses.lean', 28, 29, 'example : double 3 = 6'],
+                    ['Fixture/Uses.lean', 32, 33, 'example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n']]);
+  assert.equal(ex.list[0].doc, '*test_double_three*: the double of three.');
+  assert.ok(asked.some(([p, status]) => p === 'examples/0.json.gz' && status === 200));
+  assert.equal(await data.examples(await data.idOf('Fixture.triple_pos')), null, 'a declaration with none');
+  assert.equal(await data.examples(null), null);
+  assert.deepEqual(asked.filter(([, status]) => status !== 200), []);
+});
+
+test('the examples of a build that has none: none, and nothing asked for', async () => {
+  const {data, asked} = load(BEFORE);
+  assert.equal(await data.examples(await data.idOf('Fixture.double')), null);
+  assert.deepEqual(asked.filter(([p]) => p.startsWith('examples/')), []);
+  // and of a build whose shard cannot be had (the data moved on between two requests): none, and the page goes on
+  const gone = load(SITE, {hide: [/^examples\//]});
+  assert.equal(await gone.data.examples(await gone.data.idOf('Fixture.double')), null);
+  assert.ok(gone.asked.some(([p, status]) => p.startsWith('examples/') && status === 404));
+  const plain = load(PLAIN);
+  assert.equal((await plain.data.examples(await plain.data.idOf('Fixture.double'))).n, 2);
 });
 
 test('as a build from before wrote it: the same answers, and nothing asked for that is not there', async () => {

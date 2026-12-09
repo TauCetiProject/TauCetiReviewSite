@@ -30,7 +30,7 @@ class SiteTooLarge(RuntimeError):
 
 #: The files the build gzips (`write_packed`), as paths under data/ (a directory ends with `/`): meta.json lists them
 #: (`packed`), and web/data.js asks for each at `<path>.gz`.
-PACKED = ("m/", "u/", "nodes/", "names/", "search.json", "titles.json")
+PACKED = ("m/", "u/", "nodes/", "names/", "search.json", "titles.json", "examples/")
 
 
 def write(path: Path, data) -> None:
@@ -80,6 +80,10 @@ def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | 
         write_packed(data / "names" / f"{k}.json", rows)
     for k, reviews in site.standard_shards().items():
         write(data / "standard" / f"{k}.json", reviews)
+    # The library's examples, by the declaration each tests (scripts/examples.py): a family of its own, which a page
+    # from before it does not ask for.
+    for k, shard in site.example_shards():
+        write_packed(data / "examples" / f"{k}.json", shard)
     for mi in range(site.project_modules):
         write_packed(data / "m" / f"{mi}.json", site.module_file(mi))
     for mi in range(site.project_modules, len(site.modules)):
@@ -97,7 +101,8 @@ def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | 
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     if size > budget_mb * 2 ** 20:
         raise SiteTooLarge(f"the site is {size / 2 ** 20:.0f} MB, over its budget of {budget_mb} MB")
-    return {**counts, "megabytes": round(size / 2 ** 20, 1), "seconds": round(time.time() - started)}
+    return {**counts, "examplesSkipped": site.examples()[1]["skipped"], "megabytes": round(size / 2 ** 20, 1),
+            "seconds": round(time.time() - started)}
 
 
 def main(argv: list[str]) -> int:

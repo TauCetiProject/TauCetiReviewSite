@@ -34,7 +34,7 @@ def tearDownModule():
 
 def data(path: str, root: Path | None = None):
     """A file of the built site's data, parsed. A file of a packed family (build_site.PACKED: `m/`, `u/`, `nodes/`,
-    `names/`, `search.json`, `titles.json`) is on disk gzipped, as `<path>.gz`."""
+    `names/`, `search.json`, `titles.json`, `examples/`) is on disk gzipped, as `<path>.gz`."""
     file = (root or OUT / "site") / "data" / path
     if path.startswith(build_site.PACKED):
         return json.loads(gzip.decompress(file.with_name(file.name + ".gz").read_bytes()))
@@ -74,7 +74,7 @@ class MetaTests(unittest.TestCase):
         m = data("meta.json")
         self.assertEqual(m["library"]["commit"], "B")
         self.assertEqual(m["counts"]["declarations"], 21)
-        self.assertEqual(m["shards"], {"nodes": 2048, "names": 64, "standard": 256})
+        self.assertEqual(m["shards"], {"nodes": 2048, "names": 64, "standard": 256, "examples": 2048})
         self.assertEqual(m["store"], {"repo": "example/fixture-store", "name": "Fixture", "bulk": 1})
         self.assertEqual([(i["name"], i["commit"]) for i in m["imports"]], [("Test imports", "c0ffee")])
         self.assertEqual(m["areas"], [["Basic", 15, 1], ["Uses", 4, 1], ["Notation", 2, 0]])
@@ -97,12 +97,57 @@ class MetaTests(unittest.TestCase):
         for plain in ("meta.json", "modules.json", "standard/0.json", "upstream.json", "reviewed.json", "activity.json",
                       "named.json"):
             json.loads((root / plain).read_text(encoding="utf-8"))
-        for path in ("m/0.json", "nodes/0.json", "names/0.json", "search.json", "titles.json"):
+        for path in ("m/0.json", "nodes/0.json", "names/0.json", "search.json", "titles.json", "examples/0.json"):
             raw = (root / (path + ".gz")).read_bytes()
             self.assertEqual(raw[:2], b"\x1f\x8b", path)
             self.assertEqual(gzip.decompress(raw), build_site.json.dumps(  # the same bytes the plain file had
                 json.loads(gzip.decompress(raw)), ensure_ascii=False, separators=(",", ":")).encode("utf-8"), path)
             self.assertEqual(raw[4:8], b"\0\0\0\0", f"{path}: no time in the gzip header, so the same data gives the same file")
+
+    def test_the_librarys_examples_by_the_declaration_each_tests(self):
+        # (2026-12-09) An `example` has no name, so no record lists it: the build reads them from the sources and
+        # lists each under every declaration its statement names (scripts/examples.py), in a family of its own.
+        m = data("meta.json")
+        self.assertEqual((m["counts"]["examples"], m["counts"]["withExamples"], RESULT["examplesSkipped"]), (3, 4, 0))
+        self.assertIn("examples/", m["packed"])
+        shard = data("examples/0.json")
+        self.assertEqual(shard["commit"], "B")
+        ids = {name: str(node_id(name)) for name in ("Fixture.double", "Fixture.triple", "Fixture.IsDouble",
+                                                     "Fixture.IsSmall", "Fixture.triple_pos", "Fixture.double_triple")}
+        self.assertEqual(set(shard["decls"]), {ids[n] for n in ("Fixture.double", "Fixture.triple", "Fixture.IsDouble",
+                                                                 "Fixture.IsSmall")})
+        double = shard["decls"][ids["Fixture.double"]]
+        self.assertEqual(double["n"], 2)
+        self.assertEqual(double["x"], [
+            {"file": "Fixture/Uses.lean", "line": 28, "end": 29, "statement": "example : double 3 = 6",
+             "doc": "*test_double_three*: the double of three."},
+            {"file": "Fixture/Uses.lean", "line": 32, "end": 33,
+             "statement": "example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n",
+             "doc": "Doubling, then once more, is tripling."}])
+        # what its proof uses (`double_triple`) is not what it tests; `open Fixture in` gives the last one its names
+        small = shard["decls"][ids["Fixture.IsSmall"]]
+        self.assertEqual((small["n"], small["x"][0]["statement"], "doc" in small["x"][0]),
+                         (1, "example : IsSmall 3 ∧ ¬ IsSmall 12", False))
+        # the lines are the source's
+        source = (fixture_site.SOURCE / "Fixture/Uses.lean").read_text(encoding="utf-8").split("\n")
+        for x in double["x"]:
+            self.assertIn("example", source[x["line"] - 1] + source[x["line"]])
+            self.assertTrue(source[x["end"] - 1].strip() and not source[x["end"]].strip())
+        # nothing else of the site's data says anything of them: no record, no test, no entry
+        self.assertNotIn("examples", json.dumps(data("activity.json")))
+        self.assertEqual(m["counts"]["tests"], 1)
+
+    def test_a_declaration_is_given_its_first_examples_and_told_how_many_there_are(self):
+        dataset, store, imports = fixture_site.inputs(OUT / "more")
+        site = site_data.Site(site_data.load(dataset, store, imports, fixture_site.SOURCE, fixture_site.SETTINGS))
+        by_id, counted = site.examples()
+        self.assertEqual(counted, {"examples": 3, "skipped": 0, "declarations": 4})
+        self.assertTrue(all(len(e["x"]) <= site_data.examples_mod.SHOWN and e["n"] >= len(e["x"]) for e in by_id.values()))
+        shards = dict(site.example_shards())
+        self.assertEqual(list(shards), [0])  # one for every shard of nodes, empty or not
+        # without a checkout of the sources there are none, and every shard is still written
+        bare = site_data.Site(site_data.load(dataset, store, imports, None, fixture_site.SETTINGS))
+        self.assertEqual((bare.examples()[0], dict(bare.example_shards())), ({}, {0: {"commit": "B", "decls": {}}}))
 
     def test_a_library_module_file_has_what_review_site_reads(self):
         # What mathlib-quality's scripts/review_site.py reads of data/m/<n>.json, unpacked: the module's path, and of
