@@ -175,7 +175,9 @@ def load(dataset: Path, commit: str = "") -> tuple[dict[tuple[str, int], tuple[i
             head = json.loads(f.readline())
         except ValueError:
             return None
-        if head.get("spec") != SPEC or (commit and head.get("commit") and head["commit"] != commit):
+        # of this commit: the same, or one a shortened form of the other
+        theirs = head.get("commit") or ""
+        if head.get("spec") != SPEC or (commit and theirs and not (commit.startswith(theirs) or theirs.startswith(commit))):
             return None
         for line in f:
             if line.strip():

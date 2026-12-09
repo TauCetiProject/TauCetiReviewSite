@@ -77,6 +77,7 @@ class Write(unittest.TestCase):
                                ("Lib/M.lean", 10): (10, [])})
         self.assertEqual(head["examples"], 2)
         self.assertIsNone(refs.load(self.out.parent, "another commit"))
+        self.assertIsNotNone(refs.load(self.out.parent, "c0ffee1234"))  # a commit written short is the same commit
         self.assertIsNone(refs.load(self.root, "c0ffee"))  # a dataset from before has no such file
 
     def test_an_ilean_of_another_source_is_left_out(self):
