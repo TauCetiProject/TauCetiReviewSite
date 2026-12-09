@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -20,6 +22,35 @@ class ExtractorTests(unittest.TestCase):
 
     def test_another_series_is_not_taken(self):
         self.assertEqual(extractor.supported(TAGS, "0.14"), {"4.37.0-rc1": "v0.14.0-lean-v4.37.0-rc1"})
+
+    #: LeanTrustBuilders/extractor's releases around the move to its 0.19 series (2026-12-09), newest first.
+    UPSTREAM = ["v0.19.0-lean-v4.37.0-rc2", "v0.18.0-lean-v4.37.0-rc2", "v0.18.0-lean-v4.37.0-rc1",
+                "v0.17.0-lean-v4.37.0-rc1", "v0.16.0-lean-v4.36.0", "v4.34.0-rc2"]
+
+    def test_the_0_19_series_starts_at_lean_4_37_0_rc2(self):
+        self.assertEqual(extractor.supported(self.UPSTREAM, "0.19"), {"4.37.0-rc2": "v0.19.0-lean-v4.37.0-rc2"})
+        later = ["v0.19.1-lean-v4.37.0-rc2", "v0.20.0-lean-v4.37.0-rc2", "v0.19.0-lean-v4.37.0"] + self.UPSTREAM
+        self.assertEqual(extractor.supported(later, "0.19"),  # the newest patch; never another series
+                         {"4.37.0": "v0.19.0-lean-v4.37.0", "4.37.0-rc2": "v0.19.1-lean-v4.37.0-rc2"})
+
+    def test_a_toolchain_the_series_has_no_release_for_is_an_error_and_installs_nothing(self):
+        settings = {"extractor": {"repo": "x/e", "series": "0.19"}}
+        for command in (["tag", "leanprover/lean4:v4.37.0-rc1"], ["install", "leanprover/lean4:v4.37.0-rc1", "/x"]):
+            err, out = io.StringIO(), io.StringIO()
+            with mock.patch.object(extractor, "load_settings", return_value=settings), \
+                 mock.patch.object(extractor, "release_tags", return_value=self.UPSTREAM), \
+                 mock.patch.object(extractor, "install") as install, \
+                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                self.assertEqual(extractor.main(command), 1)
+            install.assert_not_called()
+            self.assertEqual(out.getvalue(), "")  # no tag: the Dataset workflow's step stops there
+            self.assertIn("no release of series 0.19 for Lean 4.37.0-rc1", err.getvalue())
+
+    def test_a_commit_on_a_toolchain_before_the_series_is_passed_over(self):
+        commits = [("c3", "leanprover/lean4:v4.37.0-rc2\n"), ("c2", "leanprover/lean4:v4.37.0-rc1\n")]
+        toolchains = set(extractor.supported(self.UPSTREAM, "0.19"))
+        self.assertEqual(pin.choose(commits, toolchains, lambda sha, text: True), "c3")
+        self.assertIsNone(pin.choose(commits[1:], toolchains, lambda sha, text: True))  # the pin stays
 
     def test_toolchain_of(self):
         self.assertEqual(extractor.toolchain_of("leanprover/lean4:v4.36.0-rc1\n"), "4.36.0-rc1")
