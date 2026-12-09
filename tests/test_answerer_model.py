@@ -151,6 +151,14 @@ class BriefTests(unittest.TestCase):
         self.assertIn("https://github.com/TauCetiProject/TauCeti/blob/abc1234def567/TauCeti/A.lean#L3-L9", b)
         self.assertIn("an AI agent (Codex, GPT-6 Astra)", b)
         self.assertIn("<untrusted-n0nce kind=\"report\">\nIt is wrong.\n</untrusted-n0nce>", b)
+        self.assertNotIn("changed since", b)
+        # A record keyed under the earlier hash rule (2026-12-09): not known to have changed, and not said to have.
+        for status, said in (("incomparable", "earlier hash rule (ltb-meaning/1), so whether the declaration changed"),
+                             ("stale", "The declaration has changed since (stale)")):
+            item.view = {"status": status, "statuses": []}
+            b = brief(item, decl, [], commit="abc1234def567", library_repo="TauCetiProject/TauCeti",
+                      site="https://example.org/", nonce="n0nce")
+            self.assertIn(said, b)
 
 
 if __name__ == "__main__":
