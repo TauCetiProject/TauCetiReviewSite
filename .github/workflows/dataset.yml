@@ -165,6 +165,21 @@ jobs:
         run: |
           python3 scripts/roadmaps.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" \
             || echo "::warning::this dataset has no roadmaps: scripts/roadmaps.py failed"
+      # What each `example`'s statement refers to, as Lean resolved it (2026-12-09): the site lists the library's
+      # examples under the declarations they test, and from the text alone it finds 92.5% of those. Lean wrote them
+      # all into the .ilean files of the library built above (63,767 of them under .lake/build/lib/lean on this
+      # runner, one a module, after the caches: run 48329877866), which exist nowhere else the site is built.
+      # scripts/example_references.py reads them a file at a time, long after the extractor has exited (30 s and
+      # 79 MB on that run), into a file of its own beside the extractor's, which the build prefers and does
+      # without. It cannot stop a dataset: on any failure it writes nothing and warns, and so does this step.
+      - name: The examples' references, from the .ilean files
+        if: steps.published.outputs.done != 'true'
+        continue-on-error: true
+        run: |
+          python3 scripts/example_references.py --source "$RUNNER_TEMP/TauCeti" --root TauCeti --commit "$COMMIT" \
+            --out "$RUNNER_TEMP/dataset/example-references.jsonl" \
+            || echo "::warning::scripts/example_references.py failed: this dataset has no references of examples"
+          rm -f "$RUNNER_TEMP/dataset/example-references.jsonl.part"
       - name: Publish
         if: steps.published.outputs.done != 'true'
         run: |
