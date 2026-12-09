@@ -23,8 +23,9 @@ against the references Lean itself wrote when it compiled it (the `.ilean` files
 give each name of a statement the constant it elaborated to; 62,584 modules): of the 17,488 pairs (example,
 declaration of the library its statement refers to) the text finds 16,174, and names 13 that Lean does not, which
 is 92.5% of them found and 99.9% of those found right. No example was left uncut. The build has no
-`.ilean` files (they come with a compiled library, which only the Dataset job has); reading them there, into the
-dataset, would close the gap.
+`.ilean` files: they come with a compiled library, which only the Dataset job has. That job now reads them into the
+dataset (scripts/example_references.py), and the build asks that file first (`collect`, ``exact``); what is here
+answers for an example it has no line for, and for a dataset from before it.
 
 Nothing here is a Lean parser. `mask` knows comments, strings and character literals, which is what makes a keyword in
 the text a keyword; the rest reads the layout Mathlib's style gives a file (a command starts its line no deeper than
@@ -145,6 +146,10 @@ class Example:
     span: tuple[int, int] = (0, 0)
     #: the roadmap Checks whose tags head its docstring (scripts/roadmap_checks.py)
     checks: list = field(default_factory=list)
+    #: the first and last line of its statement, from 1
+    lines: tuple[int, int] = (0, 0)
+    #: whether `names` is what Lean recorded (scripts/example_references.py), and not what the text gives
+    exact: bool = False
 
 
 @dataclass
@@ -610,14 +615,18 @@ def read(path: str, text: str, module: str = "") -> tuple[list[tuple[Example, Sc
                       base.variables, row)
         statement = dedent(text[at:end].rstrip(), column)
         ex = Example(path, first, last, clip(statement, STATEMENT_CAP), clip(" ".join(doc.split()), DOC_CAP),
-                     span=(at, end))
+                     span=(at, end), lines=(row, line_of(max(at, len(text[:end].rstrip()) - 1))))
         found.append((ex, scope, code[at:end]))
     return found, skipped
 
 
-def collect(source: Path, modules: Iterable[tuple[str, str]], names: Names) -> tuple[list[Example], list[Skipped]]:
+def collect(source: Path, modules: Iterable[tuple[str, str]], names: Names,
+            exact=None) -> tuple[list[Example], list[Skipped]]:
     """Every example of the library's files, given as (module, path relative to the checkout ``source``), each with
-    the declarations of the library its statement names; and those whose statement could not be cut. A file that is
+    the declarations of the library its statement names; and those whose statement could not be cut. ``exact``, when
+    given, is asked first what an example names (a function of the example: a list, or None when it does not know):
+    the build gives what Lean itself recorded (scripts/example_references.py), and the text is read only for an
+    example that has no such answer, which is then marked (`Example.exact`). A file that is
     not there gives none; neither does one this module fails on, which is said among the skipped (its line 0), so
     that a file it cannot read costs the site that file's examples and not its build."""
     examples, skipped = [], []
@@ -631,7 +640,9 @@ def collect(source: Path, modules: Iterable[tuple[str, str]], names: Names) -> t
         try:
             found, missed = read(path, raw.decode("utf-8", errors="replace"), module)
             for ex, scope, code in found:
-                ex.names = scope.resolve(code, names)
+                known = exact(ex) if exact else None
+                ex.exact = known is not None
+                ex.names = known if ex.exact else scope.resolve(code, names)
         except Exception as e:  # noqa: BLE001
             skipped.append(Skipped(path, 0, f"its examples could not be read: {type(e).__name__}: {e}"))
             continue

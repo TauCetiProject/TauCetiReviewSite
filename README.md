@@ -314,8 +314,9 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
   store to a new hasher, run by hand); `site_data.py`
   (everything a page shows, from evidence-core) and `build_site.py` (writes `_site/`), with `compact.py`
   (the dataset as the build holds it, a row and a file at a time: evidence-core's own way took 17.9 GB);
-  `examples.py` (the library's `example`s and what each tests: [below](#examples)), `roadmap_checks.py` (the
-  roadmaps' tagged Checks and the examples that carry their tags),
+  `examples.py` (the library's `example`s and what each tests: [below](#examples)), `example_references.py`
+  (what each example's statement refers to, from the built library's `.ilean` files: the Dataset job runs it),
+  `roadmap_checks.py` (the roadmaps' tagged Checks and the examples that carry their tags),
   `standard.py` (the standard review: its three parts, its version, the check an edit must pass, the
   cells of a tick, and which version is current and who approved it), `standard_intake.py` (the bulk
   issue read our way: approvals, writes, edits and restores) and `evidence_intake.py` (our intake:
@@ -348,8 +349,15 @@ the whole library at `9f054df51455` (2026-12-07) against the references Lean wro
 files of Tau Ceti's build cache): 9,822 examples in 2,368 files, none left uncut; of the 17,488 pairs (example,
 declaration its statement refers to) the text finds 92.5%, and 99.9% of what it finds is right. What it misses is
 what only elaboration knows: the type of a term that is not a declaration applied, a constructor or a structure's
-field named without its type, a name reached through notation. The `.ilean` files come with a compiled
-library, which only the Dataset job has: reading them there into the dataset would close the gap.
+field named without its type, a name reached through notation. So the Dataset job, which has the library built,
+reads what Lean itself recorded: after the extraction, `scripts/example_references.py` takes from each module's
+`.ilean` file the constants named inside each example's statement and writes them to `example-references.jsonl`
+beside the extractor's files in the dataset (a file of our own, `tauceti-example-references/1`: a first line that
+says what it is, then `{"path", "line", "end", "refs"}` for each example). The build takes an example's references
+from there, a constant that is no declaration of the dataset (a constructor, a field) counting as the declaration it
+is named under, and reads the text only for an example with no line there, which is every example of a dataset from
+before 2026-12-09; `meta.json` says how many came from each (`examples`: `exact`, `text`, and the `pairs`). The step
+took 30 s and 79 MB on the runner, and cannot stop a dataset: on any failure it writes nothing and warns.
 
 The migration to standard reviews, which moves the AI agents' earlier yeses onto one standard review a
 declaration, has files of its own in `scripts/`, run by hand from a checkout, never by a workflow:

@@ -179,13 +179,42 @@ class MetaTests(unittest.TestCase):
         dataset, store, imports = fixture_site.inputs(OUT / "more")
         site = site_data.Site(site_data.load(dataset, store, imports, fixture_site.SOURCE, fixture_site.SETTINGS))
         by_id, counted = site.examples()
-        self.assertEqual(counted, {"examples": 3, "skipped": 0, "declarations": 4})
+        self.assertEqual(counted, {"examples": 3, "skipped": 0, "declarations": 4, "pairs": 5, "exact": 0, "text": 3})
         self.assertTrue(all(len(e["x"]) <= site_data.examples_mod.SHOWN and e["n"] >= len(e["x"]) for e in by_id.values()))
         shards = dict(site.example_shards())
         self.assertEqual(list(shards), [0])  # one for every shard of nodes, empty or not
         # without a checkout of the sources there are none, and every shard is still written
         bare = site_data.Site(site_data.load(dataset, store, imports, None, fixture_site.SETTINGS))
         self.assertEqual((bare.examples()[0], dict(bare.example_shards())), ({}, {0: {"commit": "B", "decls": {}}}))
+
+    def test_the_references_lean_recorded_are_preferred_to_the_text(self):
+        # (2026-12-09) The text finds 92.5% of what the examples' statements refer to; Lean recorded it all in the
+        # .ilean files, which the Dataset job reads into the dataset's example-references.jsonl
+        # (scripts/example_references.py). The build takes an example's references from there, and from the text
+        # only for an example with no line of the same statement: a dataset from before has none.
+        m = data("meta.json")
+        self.assertEqual(m["examples"], {"exact": 0, "text": 3, "pairs": 5})
+        dataset, store, imports = fixture_site.inputs(OUT / "exact")
+        head = {"spec": "tauceti-example-references/1", "commit": "B", "root": "Fixture", "files": 1, "examples": 3}
+        rows = [  # the first: a constructor, which is its structure's; a private name; one outside the library; twice
+                {"path": "Fixture/Uses.lean", "line": 29, "end": 29,
+                 "refs": ["Fixture.Pos.mk", "Fixture.double", "Nat.add", "Fixture.Pos.mk", "Fixture.nothing.of.the.dataset"]},
+                # the second: Lean saw nothing of the library in it, where the text names three declarations
+                {"path": "Fixture/Uses.lean", "line": 32, "end": 33, "refs": []},
+                # the third: a line of another statement (it ends elsewhere), which is not this example's
+                {"path": "Fixture/Uses.lean", "line": 38, "end": 40, "refs": ["Fixture.triple"]}]
+        (dataset / "example-references.jsonl").write_text("\n".join(json.dumps(r) for r in [head, *rows]) + "\n", encoding="utf-8")
+        site = site_data.Site(site_data.load(dataset, store, imports, fixture_site.SOURCE, fixture_site.SETTINGS))
+        by_id, counted = site.examples()
+        self.assertEqual(counted, {"examples": 3, "skipped": 0, "declarations": 3, "pairs": 3, "exact": 2, "text": 1})
+        name = {d.id: d.name for d in site.ds.decls}
+        self.assertEqual({name[i]: e["n"] for i, e in by_id.items()}, {"Fixture.Pos": 1, "Fixture.double": 1, "Fixture.IsSmall": 1})
+        self.assertEqual(site.meta(site.counts())["examples"], {"exact": 2, "text": 1, "pairs": 3})
+        # a file of another commit is not this dataset's: the text
+        head["commit"] = "A"
+        (dataset / "example-references.jsonl").write_text("\n".join(json.dumps(r) for r in [head, *rows]) + "\n", encoding="utf-8")
+        other = site_data.Site(site_data.load(dataset, store, imports, fixture_site.SOURCE, fixture_site.SETTINGS))
+        self.assertEqual(other.examples()[1]["text"], 3)
 
     def test_a_library_module_file_has_what_review_site_reads(self):
         # What mathlib-quality's scripts/review_site.py reads of data/m/<n>.json, unpacked: the module's path, and of

@@ -24,6 +24,7 @@ from evidence_core.source import Sources, split_statement
 from evidence_core.status import Status, classify
 from evidence_core.store import Store, with_imports
 
+import example_references
 import examples as examples_mod
 import roadmap_checks
 import standard
@@ -168,6 +169,9 @@ class Inputs:
     commit_date: str = ""
     #: a checkout of the roadmaps (TauCetiProject/TauCetiRoadmap), whose tagged Checks the examples are tied to
     roadmaps: Path | None = None
+    #: what each example's statement refers to, as Lean recorded it, when the dataset has it
+    #: (`example_references.load`): (path, first line of the statement) → (its last line, the constants)
+    example_refs: dict | None = None
 
 
 class HasherMismatch(ValueError):
@@ -206,7 +210,8 @@ def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, 
         records, sources, read = st.records, {}, []
     ev = Evidence.resolve(records, ds, sources=sources)
     return Inputs(ds=ds, ev=ev, store=st, imports=read, sources=OneSource(source), settings=settings,
-                  commit_date=commit_date(source, ds.commit), roadmaps=roadmaps)
+                  commit_date=commit_date(source, ds.commit), roadmaps=roadmaps,
+                  example_refs=(example_references.load(dataset, ds.commit) or (None,))[0])
 
 
 class OneSource(Sources):
@@ -466,7 +471,13 @@ class Site:
         `n`, how many there are, and `x`, the first of them as its page lists them (`examples.ranked`: those of its
         own file, then of its folder, then the others; at most `examples.SHOWN`), each with its `file`, its first
         `line` and its `end`, its `statement` as written and, when one heads it, its docstring or comment (`doc`).
-        And what was read: `examples` found, `skipped` (their statement could not be cut), `declarations` with one.
+        And what was read: `examples` found, `skipped` (their statement could not be cut), `declarations` with one,
+        the `pairs` (example, declaration it tests), and where they are from: `exact`, the examples whose
+        statement's references are Lean's own (the dataset's `example-references.jsonl`, written where the library
+        is built: scripts/example_references.py), and `text`, those resolved from the text (`examples.Scope`),
+        which is every example of a dataset from before that file, and any example the file has no line for. A
+        constant Lean names that is no declaration of the dataset (a constructor, a structure's field) is the
+        declaration it belongs to.
         They have no name, so no record is about them and none is made here: read anew at every build, they
         cannot go stale. Without a checkout of the sources there are none."""
         if self._examples is None:
@@ -480,7 +491,7 @@ class Site:
                 names = examples_mod.Names(((d.name, d.module or "") for d in ds.decls),
                                            {m["name"]: m.get("imports") or [] for m in ds.modules}, line, result)
                 found, skipped = examples_mod.collect(root, [(m["name"], m.get("path") or "") for m in ds.modules
-                                                             if m.get("path")], names)
+                                                             if m.get("path")], names, self.exact_names)
                 paths = {m["name"]: m.get("path") or "" for m in ds.modules}
                 for x in found:  # the roadmap Checks whose tags head its docstring, each of one target alone
                     x.checks = list(filter(None, map(self.checks.of, roadmap_checks.leading_tags(x.doc))))
@@ -495,7 +506,9 @@ class Site:
                          **({"doc": x.doc} if x.doc else {}),
                          **({"checks": [self.check_view(c) for c in x.checks]} if x.checks else {})} for x in shown],
                         **({"targets": targets} if targets else {})}
-            self._examples = by_id, {"examples": len(found), "skipped": len(skipped), "declarations": len(by_id)}
+            self._examples = by_id, {"examples": len(found), "skipped": len(skipped), "declarations": len(by_id),
+                                     "pairs": sum(len(x.names) for x in found),
+                                     "exact": sum(x.exact for x in found), "text": sum(not x.exact for x in found)}
         return self._examples
 
     def check_view(self, c) -> dict:
@@ -541,6 +554,25 @@ class Site:
         return {"repo": roadmap_checks.REPO, "commit": self.checks.commit, "checks": self.checks.counted.get("checks", 0),
                 "tagged": self.checks.counted.get("tagged", 0), "targets": len(self.checks.targets()),
                 "examples": len({id(x) for v in self.carried.values() for x in v}), "passing": len(self.carried)}
+
+    def exact_names(self, x) -> list[str] | None:
+        """The declarations of the library an example's statement refers to, as Lean recorded them, when the dataset
+        says (its line for the example is of the same statement: the same first and last line); else None. Each
+        constant is itself when the dataset has it as a declaration of the library, else the nearest declaration
+        it is named under (`Foo` for the constructor `Foo.mk` or the field `Foo.bar`), each once."""
+        refs = self.inp.example_refs
+        hit = refs.get((x.path, x.lines[0])) if refs else None
+        if hit is None or hit[0] != x.lines[1]:
+            return None
+        out: dict[str, None] = {}
+        for const in hit[1]:
+            while const:
+                d = self.ds.by_name.get(const)
+                if d is not None and d.is_project:
+                    out.setdefault(const)
+                    break
+                const = const.rsplit(".", 1)[0] if "." in const else ""
+        return list(out)
 
     def example_shards(self):
         """(k, shard): `examples/<k>.json`, the examples of the declarations with ids k·NODE_SHARD onwards, as the
@@ -769,6 +801,8 @@ class Site:
                 "imports": [{"name": r["name"], "repo": r["repo"], "commit": r.get("commit"), "records": r["records"]}
                             for r in self.inp.imports],
                 **({"roadmaps": self.roadmaps_meta()} if self.roadmaps_meta() else {}),
+                # Where the examples' references are from (`Site.examples`): Lean's own (`exact`) or the text.
+                "examples": {k: self.examples()[1][k] for k in ("exact", "text", "pairs")},
                 "counts": counts, "areas": self.areas(),
                 "shards": {"nodes": NODE_SHARD, "names": NAME_SHARDS, "standard": STANDARD_SHARDS,
                            "examples": NODE_SHARD},
