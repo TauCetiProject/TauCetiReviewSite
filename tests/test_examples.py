@@ -160,6 +160,34 @@ class Resolve(unittest.TestCase):
                                       "Lib.E.symm", ("Equiv.symm", "Mathlib.E")]),
                          [["PowerSeries.OnOpenDisc", "Measure.HasSpan"]])
 
+    def test_the_field_of_what_a_declaration_is(self):
+        # TauCeti/Examples/Probability/RandomMatrix/CircularLaw.lean:69, `circularLaw.logarithmicPotential z`;
+        # TauCeti/Examples/AlgebraicGeometry/Curves/StableMaps/Frobenius.lean:210, `(coordinatePowerMap k p).IsStableMap`
+        ends = {"Lib.circularLaw": "Measure", "Lib.powerMap": "Lib.PrestableMap", "Lib.PrestableMap.source": "Lib.Curve"}
+        text = ("namespace Lib\nexample : circularLaw.logPotential z = (powerMap k p).source.genus ∧ (powerMap k p).IsStable\n"
+                "    ∧ (x + powerMap k p).IsStable ∧ (@powerMap _ k p).IsStable := sorry\nend Lib\n")
+        decls = ["Lib.circularLaw", ("Measure", "Mathlib.M"), "Measure.logPotential", "Other.logPotential", "Lib.powerMap",
+                 "Lib.PrestableMap", "Lib.PrestableMap.source", "Lib.PrestableMap.IsStable", "Other.IsStable",
+                 "Lib.Curve.genus", "Other.genus"]
+        names = Names([(d, "Lib.Defs") if isinstance(d, str) else d for d in decls], {"Lib.M": ["Lib.Defs"], "Lib.Defs": []},
+                      None, ends.get)
+        found, _ = examples.read("M.lean", text, "Lib.M")
+        self.assertEqual([scope.resolve(code, names) for _, scope, code in found],
+                         [["Lib.circularLaw", "Measure.logPotential", "Lib.powerMap", "Lib.PrestableMap.source",
+                           "Lib.Curve.genus", "Lib.PrestableMap.IsStable"]])
+        # and without the signatures, only what the names alone give
+        self.assertEqual(named(text, decls), [["Lib.circularLaw", "Lib.powerMap", "Lib.PrestableMap.source"]])
+
+    def test_the_type_a_signature_ends_in(self):
+        head = examples.result_head
+        sig = lambda text, *refs: {"text": text, "refs": [[text.index(r), text.index(r) + len(r), "Full." + r] for r in refs]}
+        self.assertEqual(head(sig("Lib.circularLaw : Measure ℂ", "Measure")), "Full.Measure")
+        self.assertEqual(head(sig("Lib.f.{u} {A : Type u} [inst : Ring A] (a : A := 0) :\n  Set A → Pair A", "Ring", "Set", "Pair")),
+                         "Full.Pair")
+        self.assertEqual(head(sig("Lib.g (n : ℕ) : n = n", )), None)
+        self.assertEqual(head(sig("Lib.h (n : ℕ) : (Foo n).Bar", "Foo")), None)
+        self.assertEqual((head(None), head({"text": "Lib.k"})), (None, None))
+
     def test_only_what_the_file_imports(self):
         # TauCeti/Examples/ModelTheory/RelationalConfiguration/WellOrder.lean:63 names Mathlib's `rank`, not
         # `TauCeti.rank` of a module it does not import

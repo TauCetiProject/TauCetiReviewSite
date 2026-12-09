@@ -329,13 +329,15 @@ files at the dataset's commit: where it is, its statement (`example` up to the `
 starts its proof; never the proof), and what that statement names among the library's declarations, which is what
 it tests. The build has the sources and no compiled library, so names are resolved from the text by Lean's rules for
 the place they stand (namespaces, `open`, the file's imports, its private declarations, the variables in scope and
-the types written for them), and the build writes them as `data/examples/<k>.json.gz`, by declaration id as
+the types written for them, and for a field `c.foo` or `(f a).foo` the type the signature of `c` or `f` ends in),
+and the build writes them as `data/examples/<k>.json.gz`, by declaration id as
 `data/nodes/` is sharded: `{"commit", "decls": {id: {"n", "x": [{"file", "line", "end", "statement", "doc"}]}}}`.
 Nothing is recorded in the store, so nothing goes stale, and a page from before the family ignores it. Measured on
 the whole library at `9f054df51455` (2026-12-07) against the references Lean wrote when it compiled it (the `.ilean`
 files of Tau Ceti's build cache): 9,822 examples in 2,368 files, none left uncut; of the 17,488 pairs (example,
-declaration its statement refers to) the text finds 89.1%, and 99.9% of what it finds is right. What it misses is
-what only elaboration knows, mostly the field of a term, `(f x).foo`. The `.ilean` files come with a compiled
+declaration its statement refers to) the text finds 92.5%, and 99.9% of what it finds is right. What it misses is
+what only elaboration knows: the type of a term that is not a declaration applied, a constructor or a structure's
+field named without its type, a name reached through notation. The `.ilean` files come with a compiled
 library, which only the Dataset job has: reading them there into the dataset would close the gap.
 
 The migration to standard reviews, which moves the AI agents' earlier yeses onto one standard review a

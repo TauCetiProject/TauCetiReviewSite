@@ -12,15 +12,17 @@ What an example tests is what its *statement* names: from `example` up to the `:
 value.) The build has the sources and no compiled library, so a name is resolved from the text, by Lean's rules for
 the place it stands (`Scope.candidates`): a declaration of a namespace around it first, else the one at the root or
 in a namespace opened (`open`, `open … in`); only what the file imports, its own private declarations, and of its own
-declarations those above the example. A variable's field, `x.foo` for `x : T …`, is `T.foo`; so is `(e : T …).foo`;
-the field of any other term is found only when one declaration alone ends in that name.
+declarations those above the example. A field is followed by types (`Scope.fields`): `x.foo` for a variable
+`x : T …` is `T.foo`, so is `(e : T …).foo`, and `c.foo` and `(f a).foo` are fields of the type the signature of
+`c` or `f` ends in (the dataset's signature facet); the field of any other term is found only when one declaration
+alone ends in that name.
 
-What the text cannot give is what only elaboration knows: the type of a term (most fields: `(f x).foo`), a name
-reached through notation, a constructor or a structure's field named without its type. Measured on the whole library
-at 9f054df51455 against the references Lean itself wrote when it compiled it (the `.ilean` files of Tau Ceti's build
-cache, which give each name of a statement the constant it elaborated to; 62,584 modules): of the 17,488 pairs
-(example, declaration of the library its statement refers to) the text finds 15,580, and names 12 that Lean does
-not, which is 89.1% of them found and 99.9% of those found right. No example was left uncut. The build has no
+What the text cannot give is what only elaboration knows: the type of most other terms, a name reached through
+notation, a constructor or a structure's field named without its type. Measured on the whole library at 9f054df51455
+against the references Lean itself wrote when it compiled it (the `.ilean` files of Tau Ceti's build cache, which
+give each name of a statement the constant it elaborated to; 62,584 modules): of the 17,488 pairs (example,
+declaration of the library its statement refers to) the text finds 16,174, and names 13 that Lean does not, which
+is 92.5% of them found and 99.9% of those found right. No example was left uncut. The build has no
 `.ilean` files (they come with a compiled library, which only the Dataset job has); reading them there, into the
 dataset, would close the gap.
 
@@ -156,12 +158,15 @@ class Names:
     outside it that the library rests on; which modules a file sees (its imports, and theirs); the namespaces there
     are, and where; and the private declarations of each module, by the name their file calls them."""
 
-    def __init__(self, declarations: Iterable[tuple[str, str]], imports: dict[str, list[str]], line=None):
+    def __init__(self, declarations: Iterable[tuple[str, str]], imports: dict[str, list[str]], line=None,
+                 result=None):
         """``declarations``: each (name, module). ``imports``: the library's modules, each with what it imports.
         ``line``: the line a declaration of the library starts at in its file, as a function of its name (None when
-        it is not known), by which a file's later declarations are kept from its earlier examples."""
+        it is not known), by which a file's later declarations are kept from its earlier examples. ``result``: the
+        declaration at the head of the type a declaration ends in, as a function of its name (`result_head` of its
+        signature), by which the fields of `c.foo` and `(f x).foo` are found; without it they are not."""
         self.module: dict[str, str] = {}
-        self.imports, self.line = imports, line
+        self.imports, self.line, self.result = imports, line, result
         #: a namespace → the library's modules that declare something in it; None when one outside the library does
         self.namespaces: dict[str, set[str] | None] = {}
         self.private: dict[tuple[str, str], str] = {}
@@ -282,21 +287,43 @@ class Scope:
                 return list(dict.fromkeys(hits)), k
         return [], 0
 
-    def field(self, owner: str, parts: list[str], names: Names) -> str | None:
-        """`x.foo` for `x : T …` (``owner`` is `T` as written): the library's `T.foo`."""
-        types, used = self.candidates(split_name(owner), names)
-        if used != len(split_name(owner)):
-            types = []
-        for t in types:
-            for k in range(len(parts), 0, -1):
-                hit = names.find(".".join([t] + parts[:k]), self.module, self.line)
-                if hit:
-                    return hit if names.is_project(hit) else None
-        if not types:  # a type the dataset has not: the library may still say something of it, `Nat.foo`
-            hits, used = self.candidates(split_name(owner) + parts, names)
-            if len(hits) == 1 and used > len(split_name(owner)) and names.is_project(hits[0]):
-                return hits[0]
-        return None
+    def type_of(self, written: str, names: Names) -> str | None:
+        """The declaration a type's head stands for, as it is written (`T` of `x : T …`), if it is just one."""
+        parts = split_name(written)
+        hits, used = self.candidates(parts, names)
+        return hits[0] if len(hits) == 1 and used == len(parts) else None
+
+    def applied(self, code: str, dot: int, local: dict, names: Names) -> str | None:
+        """The head of the type of a term in brackets, for the `.` at ``dot`` that follows it, `(f a b).foo`: the
+        type `f` ends in (`Names.result`), when the term starts with one declaration's name."""
+        inner = bracketed(code, dot)
+        m = IDENT.match(inner.lstrip("@↑ ")) if inner else None
+        if not m or names.result is None:
+            return None
+        parts = [p.strip("«»") for p in split_name(m.group())]
+        if parts[0] in local:
+            return None
+        hits, used = self.candidates(parts, names)
+        return names.result(hits[0]) if len(hits) == 1 and used == len(parts) else None
+
+    def fields(self, head: str | None, written: str, parts: list[str], names: Names, out: dict) -> None:
+        """Follow the fields `.f.g…` of a term into ``out``: from a term of type ``head`` (a declaration), `f` is
+        `head.f`, and `g` a field of the type that ends in; from a type the dataset has not, ``written`` as it
+        is in the text, `f` is still looked for (the library may say something of it, `Nat.foo`); and a field
+        not found so is the one declaration that ends in its name, if there is just one (`only`)."""
+        for k, f in enumerate(parts):
+            hit = None
+            if head:
+                hit = names.find(f"{head}.{f}", self.module, self.line)
+            elif written and k == 0:
+                tried = split_name(written) + [f]
+                hits, used = self.candidates(tried, names)
+                hit = hits[0] if len(hits) == 1 and used == len(tried) else None
+            if hit is None:
+                hit = self.only(f, names)
+            if hit and names.is_project(hit):
+                out.setdefault(hit)
+            head = names.result(hit) if hit and names.result else None
 
     def only(self, field: str, names: Names) -> str | None:
         """The field of a term whose type is not in sight, `(f x).foo`: the library's declaration `….foo` when the
@@ -310,51 +337,75 @@ class Scope:
     def resolve(self, statement: str, names: Names) -> list[str]:
         """The declarations of the library that a statement names, each once, in the order they come. A name whose
         head is a variable is that variable's field (`x.foo` for `x : T …` is `T.foo`), and so is the field of a
-        term whose type is written, `(e : T …).foo`; the field of any other term is the one declaration that ends
-        in its name, if there is just one (`only`). An overloaded name is the library's declaration when just one
-        of what it may be is the library's, and is left out otherwise."""
+        term whose type is written, `(e : T …).foo`, or is the type a declaration ends in, `c.foo` and `(f a).foo`
+        (`fields`). An overloaded name is the library's declaration when just one of what it may be is the
+        library's, and is left out otherwise."""
         local = {**self.variables, **binders(statement)}
         out: dict[str, None] = {}
         for m in IDENT.finditer(statement):
             parts = [p.strip("«»") for p in split_name(m.group())]
-            hit = None
             if NAMED_ARGUMENT.match(statement, m.end()) and statement[:m.start()].rstrip().endswith("("):
                 continue  # `(x := e)`: the name of an argument
-            fields = parts[1:]  # what is a field of a term, and not part of a name
-            if m.start() and statement[m.start() - 1] == ".":
-                owner = ascribed(statement, m.start() - 1)  # `(e : T …).foo`
-                hit, fields = self.field(owner, parts, names) if owner else None, parts
+            if m.start() and statement[m.start() - 1] == ".":  # the field of a term
+                written = ascribed(statement, m.start() - 1)
+                head = self.type_of(written, names) if written else self.applied(statement, m.start() - 1, local, names)
+                self.fields(head, written, parts, names, out)
             elif parts[0] in local:
-                if local[parts[0]] and fields:
-                    hit = self.field(local[parts[0]], fields, names)
+                written = local[parts[0]]
+                self.fields(self.type_of(written, names) if written else None, written, parts[1:], names, out)
             else:
                 hits, used = self.candidates(parts, names)
-                fields = parts[used:] if hits else []
                 if len(hits) == 1 or sum(map(names.is_project, hits)) == 1:
                     hit = next((h for h in hits if names.is_project(h)), None)
-            for f in fields:
-                only = self.only(f, names)
-                if only:
-                    out.setdefault(only)
-            if hit:
-                out.setdefault(hit)
+                    if hit:
+                        out.setdefault(hit)
+                if hits and used < len(parts):  # `c.foo`: a field of what `c` is
+                    head = names.result(hits[0]) if len(hits) == 1 and names.result else None
+                    self.fields(head, "", parts[used:], names, out)
         return list(out)
 
 
-def ascribed(code: str, dot: int) -> str:
-    """The head of the type a term is given, for the `.` at ``dot`` that follows it: `T` of `(e : T …).foo`; ""
-    when what stands before the dot is no such term."""
+def bracketed(code: str, dot: int) -> str:
+    """What is in the brackets that close just before the `.` at ``dot``, `(…).foo`; "" when none do."""
     if dot == 0 or code[dot - 1] != ")":
         return ""
     depth, i = 0, dot - 1
     while i >= 0:
         depth += 1 if code[i] in CLOSERS else -1 if code[i] in OPENERS else 0
         if depth == 0:
-            break
+            return code[i + 1:dot - 1]
         i -= 1
-    if i < 0:
-        return ""
-    depth, inner = 0, code[i + 1:dot - 1]
+    return ""
+
+
+def result_head(signature: dict | None) -> str | None:
+    """The declaration at the head of the type a declaration ends in, from its signature (a row of the dataset's
+    signature facet: its text, `name binders : type`, and the constants in it as [start, stop, name]): `Measure` of
+    `circularLaw : Measure ℂ`, and of `f (a : A) : B → Measure ℂ`. None when the type does not start with a name."""
+    if not signature or not signature.get("text"):
+        return None
+    text, depth, colon, arrow = signature["text"], 0, None, None
+    for i, c in enumerate(text):
+        if c in OPENERS:
+            depth += 1
+        elif c in CLOSERS:
+            depth -= 1
+        elif depth == 0 and colon is None and c == ":" and text[i - 1:i].isspace() and text[i + 1:i + 2] != "=":
+            colon = i
+        elif depth == 0 and colon is not None and c == "→":
+            arrow = i
+    if colon is None:
+        return None
+    at = (arrow if arrow is not None else colon) + 1
+    while at < len(text) and text[at].isspace():
+        at += 1
+    return next((const for start, _, const in signature.get("refs") or [] if start == at), None)
+
+
+def ascribed(code: str, dot: int) -> str:
+    """The head of the type a term is given, for the `.` at ``dot`` that follows it: `T` of `(e : T …).foo`; ""
+    when what stands before the dot is no such term."""
+    depth, inner = 0, bracketed(code, dot)
     for k, c in enumerate(inner):
         depth += 1 if c in OPENERS else -1 if c in CLOSERS else 0
         if depth == 0 and c == ":" and inner[k + 1:k + 2] != "=" and inner[k - 1:k] != ":":

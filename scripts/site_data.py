@@ -469,8 +469,9 @@ class Site:
             skipped: list = []
             if root is not None:
                 line = lambda name: ((ds.facet_row("source", name) or {}).get("start") or [None])[0]
+                result = lambda name: examples_mod.result_head(ds.facet_row("signature", name))
                 names = examples_mod.Names(((d.name, d.module or "") for d in ds.decls),
-                                           {m["name"]: m.get("imports") or [] for m in ds.modules}, line)
+                                           {m["name"]: m.get("imports") or [] for m in ds.modules}, line, result)
                 found, skipped = examples_mod.collect(root, [(m["name"], m.get("path") or "") for m in ds.modules
                                                              if m.get("path")], names)
                 paths = {m["name"]: m.get("path") or "" for m in ds.modules}
