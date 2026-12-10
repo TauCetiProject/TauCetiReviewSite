@@ -26,6 +26,7 @@ from evidence_core.store import Store, with_imports
 
 import example_references
 import examples as examples_mod
+import roadmap_checks
 import standard
 from common import fnv_shard, header
 from compact import CompactDataset
@@ -166,6 +167,8 @@ class Inputs:
     sources: Sources
     settings: dict
     commit_date: str = ""
+    #: a checkout of the roadmaps (TauCetiProject/TauCetiRoadmap), whose tagged Checks the examples are tied to
+    roadmaps: Path | None = None
     #: what each example's statement refers to, as Lean recorded it, when the dataset has it
     #: (`example_references.load`): (path, first line of the statement) → (its last line, the constants)
     example_refs: dict | None = None
@@ -192,7 +195,8 @@ def check_hasher(ds: Dataset, settings: dict) -> None:
             f"first (scripts/rekey.py), or build from a dataset of the store's hasher")
 
 
-def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, settings: dict) -> Inputs:
+def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, settings: dict,
+         roadmaps: Path | None = None) -> Inputs:
     """The dataset, the store and the stores it imports (fetched into ``imports`` by
     `evidence-store fetch-imports`), resolved by evidence-core. A dataset of another hasher than the store's is
     refused (`check_hasher`)."""
@@ -206,7 +210,7 @@ def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, 
         records, sources, read = st.records, {}, []
     ev = Evidence.resolve(records, ds, sources=sources)
     return Inputs(ds=ds, ev=ev, store=st, imports=read, sources=OneSource(source), settings=settings,
-                  commit_date=commit_date(source, ds.commit),
+                  commit_date=commit_date(source, ds.commit), roadmaps=roadmaps,
                   example_refs=(example_references.load(dataset, ds.commit) or (None,))[0])
 
 
@@ -267,6 +271,9 @@ class Site:
         self.states = {ds.by_name[name].id: tuple(STATES.index(self.ev.decl_state(name, p)) for p in POLICIES)
                        for name in self.ev.by_decl if name in ds.by_name}
         self._examples: tuple[dict[int, dict], dict] | None = None
+        #: The roadmaps' tagged Checks, and of each (its README, its line, its tag) the examples that carry its tag.
+        self.checks = roadmap_checks.Checks.read(inp.roadmaps)
+        self.carried: dict[tuple[str, int, str], list] = defaultdict(list)
 
     # --- what is known of each declaration ---------------------------------------------------------
 
@@ -486,16 +493,67 @@ class Site:
                 found, skipped = examples_mod.collect(root, [(m["name"], m.get("path") or "") for m in ds.modules
                                                              if m.get("path")], names, self.exact_names)
                 paths = {m["name"]: m.get("path") or "" for m in ds.modules}
+                for x in found:  # the roadmap Checks whose tags head its docstring, each of one target alone
+                    x.checks = list(filter(None, map(self.checks.of, roadmap_checks.leading_tags(x.doc))))
+                    for c in x.checks:
+                        self.carried[(c.file, c.line, c.written)].append(x)
                 for name, rows in examples_mod.by_declaration(found).items():
                     d = ds.by_name[name]
                     shown = examples_mod.ranked(rows, paths.get(d.module, ""))[:examples_mod.SHOWN]
+                    targets = list(dict.fromkeys(c.key for x in rows for c in x.checks))
                     by_id[d.id] = {"n": len(rows), "x": [
                         {"file": x.path, "line": x.line, "end": x.end, "statement": x.statement,
-                         **({"doc": x.doc} if x.doc else {})} for x in shown]}
+                         **({"doc": x.doc} if x.doc else {}),
+                         **({"checks": [self.check_view(c) for c in x.checks]} if x.checks else {})} for x in shown],
+                        **({"targets": targets} if targets else {})}
             self._examples = by_id, {"examples": len(found), "skipped": len(skipped), "declarations": len(by_id),
                                      "pairs": sum(len(x.names) for x in found),
                                      "exact": sum(x.exact for x in found), "text": sum(not x.exact for x in found)}
         return self._examples
+
+    def check_view(self, c) -> dict:
+        """A roadmap Check as an example's entry names it: its tag, its roadmap and target (the heading it is
+        under), and its line in the roadmap's README at the roadmaps' commit."""
+        return {"tag": c.written, "roadmap": c.roadmap, "target": c.target, "file": c.file, "line": c.line,
+                "url": self.checks.url(c.file, c.line)}
+
+    def checks_file(self) -> dict | None:
+        """`checks.json`: the roadmaps' tagged Checks (scripts/roadmap_checks.py), by target (`<README>#L<the line
+        of its heading>`, as a declaration's `targets` in data/examples/ name it): each target's `roadmap`, heading
+        (`target`), `file`, `line` and `url`, and its `checks`, each a `tag`, its `line` and `url`, its `state`, and
+        the `examples` that carry its tag. The states are AI-REVIEWS.md's: `passes`, an example of the library at
+        the dataset's commit has the tag at the head of its docstring (the library builds, with no `sorry`);
+        `missing`, none has. Only a tag ties the two, letter for letter: a Check with no tag is not here, and an
+        example is tied to nothing by its words. None without a checkout of the roadmaps."""
+        if not self.checks.all:
+            return None
+        self.examples()
+        targets = {}
+        for key, checks in self.checks.targets().items():
+            first = checks[0]
+            rows = []
+            for c in checks:
+                carried = self.carried.get((c.file, c.line, c.written), [])
+                rows.append({"tag": c.written, "line": c.line, "url": self.checks.url(c.file, c.line),
+                             "state": "passes" if carried else "missing",
+                             **({"examples": [{"file": x.path, "line": x.line, "end": x.end} for x in carried]}
+                                if carried else {})})
+            targets[key] = {"roadmap": first.roadmap, "target": first.target, "file": first.file,
+                            "line": first.target_line, "url": self.checks.url(first.file, first.target_line),
+                            "checks": rows}
+        return {"repo": roadmap_checks.REPO, "commit": self.checks.commit, "library": self.ds.commit,
+                "targets": targets}
+
+    def roadmaps_meta(self) -> dict | None:
+        """What meta.json says of the roadmaps' Checks: the repository and the commit they were read at, how many
+        Checks there are and how many are `tagged`, in how many `targets`; how many `examples` carry a Check's tag,
+        and how many tagged Checks pass (`passing`)."""
+        if not self.checks.all:
+            return None
+        self.examples()
+        return {"repo": roadmap_checks.REPO, "commit": self.checks.commit, "checks": self.checks.counted.get("checks", 0),
+                "tagged": self.checks.counted.get("tagged", 0), "targets": len(self.checks.targets()),
+                "examples": len({id(x) for v in self.carried.values() for x in v}), "passing": len(self.carried)}
 
     def exact_names(self, x) -> list[str] | None:
         """The declarations of the library an example's statement refers to, as Lean recorded them, when the dataset
@@ -742,6 +800,7 @@ class Site:
                 **({"signin": s["signin"]} if s.get("signin") else {}),
                 "imports": [{"name": r["name"], "repo": r["repo"], "commit": r.get("commit"), "records": r["records"]}
                             for r in self.inp.imports],
+                **({"roadmaps": self.roadmaps_meta()} if self.roadmaps_meta() else {}),
                 # Where the examples' references are from (`Site.examples`): Lean's own (`exact`) or the text.
                 "examples": {k: self.examples()[1][k] for k in ("exact", "text", "pairs")},
                 "counts": counts, "areas": self.areas(),

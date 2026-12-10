@@ -41,6 +41,9 @@ class DataJsTests(unittest.TestCase):
             # A build from before the library's examples were read (2026-12-09) wrote none, and named no shards of them.
             shutil.rmtree(out / "before" / "data" / "examples")
             self.assertEqual(m["shards"].pop("examples"), 2048)
+            # nor did it know the roadmaps' Checks (2026-12-09)
+            (out / "before" / "data" / "checks.json").unlink()
+            self.assertEqual(m.pop("roadmaps")["tagged"], 5)
             meta.write_text(json.dumps(m, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             shutil.copytree(out / "site", out / "plain")
             unpack(out / "plain", keep=())

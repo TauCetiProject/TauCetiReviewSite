@@ -302,7 +302,7 @@ def review(browser, url, errors):
     expect(ex.locator(".example .lean pre").all_inner_texts() == ["example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n"],
            "an example's statement, as it is written")
     expect(ex.locator(".example a").get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L32-L33"
-           and "Doubling, then once more, is tripling." in ex.locator(".example .line").inner_text(),
+           and "doubling, then once more, is tripling." in ex.locator(".example .line").inner_text(),
            "its comment, and a link to its lines in the source at the commit")
     box.locator(".offer button", has_text="Suggest an improvement").click()
     shown.locator("textarea").fill("State it for any semiring.")
@@ -1332,8 +1332,40 @@ def examples_in_the_library(browser, url, errors):
            and box.locator(".tests-list details").count() == 0, "tested by an example alone, and no test listed")
     ex = box.locator("details.examples-box .example")
     expect(ex.locator(".lean pre").all_inner_texts() == ["example : IsSmall 3 ∧ ¬ IsSmall 12"], "its statement")
-    expect(ex.locator("a").get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L37-L38"
-           and ex.locator("a").inner_text().startswith("Uses.lean, lines 37–38"), "and where it is")
+    expect(ex.locator("a").first.get_attribute("href") == "https://github.com/test/fixture/blob/B/Fixture/Uses.lean#L37-L39"
+           and ex.locator("a").first.inner_text().startswith("Uses.lean, lines 37–39"), "and where it is")
+    # The roadmap Check an example is, when its docstring's tag is a Check's (scripts/roadmap_checks.py), and the
+    # tagged Checks of that target: passes or missing, in AI-REVIEWS.md's words (asked for on 2026-12-09).
+    road = "https://github.com/TauCetiProject/TauCetiRoadmap/blob/main/TauCetiRoadmap/Doubling/README.md"
+    expect(ex.locator(".line").inner_text().count("roadmap check:") == 1
+           and ex.locator("a").nth(1).inner_text() == "Doubling §1.1 The double of a number ↗"
+           and ex.locator("a").nth(1).get_attribute("href") == road + "#L18"
+           and ex.locator("a").nth(1).get_attribute("title") == "Check Double.test_small, test_twelve",
+           "an example that is a roadmap Check says of which roadmap and target, once, linked to the Check's line")
+    group = box.locator("details.checks-box")
+    expect(group.count() == 1 and not group.evaluate("d => d.open")
+           and "roadmap checks · 3 of 4 tagged checks have an example" in " ".join(group.locator("summary").inner_text().lower().split()),
+           "Roadmap Checks: a group after the examples, closed, saying how many have an example")
+    group.locator("summary").click()
+    expect(group.locator(".target > .line a").first.get_attribute("href") == road + "#L8", "the target, linked to its heading")
+    expect([" ".join(t.split()) for t in group.locator(".check-row").all_inner_texts()] ==
+           ["passes · test_double_three · Uses.lean, lines 28–29 ↗", "missing · test_double_zero",
+            "passes · Double.test_small · Uses.lean, lines 37–39 ↗", "passes · test_twelve · Uses.lean, lines 37–39 ↗"],
+           "each tagged Check of the target: passes, with its example, or missing")
+    expect(group.locator(".check-row .pass").count() == 3 and group.locator(".check-row .fail").count() == 1
+           and group.locator(".check-row a").first.get_attribute("href") == road + "#L15", "each tag linked to its line")
+    page = visit(browser, url, "#/d/Fixture.triple", errors)
+    expect(page.locator("details.examples-box").count() == 1 and page.locator("details.checks-box").count() == 0
+           and "roadmap check" not in page.locator(".review").inner_text(),
+           "an example whose tag two targets use is tied to none, and no Checks are listed")
+    # Data with no roadmaps: none asked for, and the examples as they were.
+    seen = []
+    def bare(page):
+        edited(("**/data/meta.json", lambda m: m.pop("roadmaps")))(page)
+        page.on("request", lambda r: seen.append(r.url) if "checks.json" in r.url else None)
+    page = visit(browser, url, "#/d/Fixture.IsSmall", errors, before=bare)
+    expect(not seen and page.locator("details.checks-box").count() == 0 and page.locator("details.examples-box .example").count() == 1,
+           "against data with no roadmaps: checks.json not asked for, no group")
     page = visit(browser, url, "#/d/Fixture.double", errors)
     expect(page.locator("details.examples-box .example").count() == 2
            and "*test_double_three*: the double of three." in page.locator("details.examples-box").inner_text(),

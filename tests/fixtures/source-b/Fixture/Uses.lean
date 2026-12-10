@@ -28,11 +28,12 @@ namespace Fixture
 /-- *test_double_three*: the double of three. -/
 example : double 3 = 6 := by unfold double; omega
 
--- Doubling, then once more, is tripling.
+-- *test_shared*: doubling, then once more, is tripling.
 private example (n : Nat) (h : IsDouble n (double n)) :
     double n + n = triple n := double_triple n
 
 end Fixture
 
 open Fixture in
+/-- *Double.test_small*, *Double.test_twelve*: three is small, twelve is not. -/
 example : IsSmall 3 ∧ ¬ IsSmall 12 := ⟨isSmall_three, not_isSmall_twelve⟩

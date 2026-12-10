@@ -72,6 +72,13 @@ test('the examples of a declaration, from the shard of its id, packed', async ()
                    [['Fixture/Uses.lean', 28, 29, 'example : double 3 = 6'],
                     ['Fixture/Uses.lean', 32, 33, 'example (n : Nat) (h : IsDouble n (double n)) :\n    double n + n = triple n']]);
   assert.equal(ex.list[0].doc, '*test_double_three*: the double of three.');
+  // the roadmap Check it carries the tag of, its targets, and those targets' tagged Checks
+  assert.deepEqual(ex.list[0].checks.map(c => [c.tag, c.roadmap, c.target]), [['test_double_three', 'Doubling', '1.1 The double of a number']]);
+  assert.deepEqual(ex.targets, ['TauCetiRoadmap/Doubling/README.md#L8']);
+  const checks = await data.checks();
+  assert.deepEqual(checks.targets[ex.targets[0]].checks.map(c => [c.tag, c.state]),
+                   [['test_double_three', 'passes'], ['test_double_zero', 'missing'], ['Double.test_small', 'passes'], ['test_twelve', 'passes']]);
+  assert.ok(asked.some(([p, status]) => p === 'checks.json' && status === 200));
   assert.ok(asked.some(([p, status]) => p === 'examples/0.json.gz' && status === 200));
   assert.equal(await data.examples(await data.idOf('Fixture.triple_pos')), null, 'a declaration with none');
   assert.equal(await data.examples(null), null);
@@ -81,8 +88,11 @@ test('the examples of a declaration, from the shard of its id, packed', async ()
 test('the examples of a build that has none: none, and nothing asked for', async () => {
   const {data, asked} = load(BEFORE);
   assert.equal(await data.examples(await data.idOf('Fixture.double')), null);
-  assert.deepEqual(asked.filter(([p]) => p.startsWith('examples/')), []);
+  assert.equal(await data.checks(), null);
+  assert.deepEqual(asked.filter(([p]) => p.startsWith('examples/') || p.startsWith('checks')), []);
   // and of a build whose shard cannot be had (the data moved on between two requests): none, and the page goes on
+  const none = load(SITE, {hide: [/^checks\.json/]});
+  assert.equal(await none.data.checks(), null, 'checks.json not there: none');
   const gone = load(SITE, {hide: [/^examples\//]});
   assert.equal(await gone.data.examples(await gone.data.idOf('Fixture.double')), null);
   assert.ok(gone.asked.some(([p, status]) => p.startsWith('examples/') && status === 404));

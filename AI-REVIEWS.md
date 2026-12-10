@@ -63,8 +63,13 @@ the recorded tests, of two kinds:
   (a value, an example, a non-example, a special case);
 - the roadmap's Checks that are `example`s. An `example` has no name, so no record can be about one;
   the page lists the library's examples whose statement names the declaration, under Tests ("Examples in
-  the library", read from the sources at each build), but it does not know which of them is which
-  Check, or whether a Check is missing: the review is where the Checks are recorded. It records only the target's Checks about this declaration: a
+  the library", read from the sources at each build). It ties an example to a Check only by a tag: when
+  the example's docstring is headed by the Check's tag, letter for letter, the page says which roadmap
+  and target it is a Check of, and under "Roadmap Checks" lists that target's tagged Checks as "passes"
+  or "missing" (`data/checks.json` has them all, by target, at the roadmaps' commit in `meta.json`).
+  Use it for those; it knows nothing of a Check with no tag, which most are, nor of an example with
+  none, and it does not say which declaration of the target a Check is about: the review is where the
+  Checks are recorded. It records only the target's Checks about this declaration: a
   target that states several declarations has Checks about the others, and those are left out. A
   tagged Check is a bullet of its own; a Check with no tag, a sentence of the target's prose, is
   mentioned only if it is about this declaration, in a sentence, and never given a tag of your own.
