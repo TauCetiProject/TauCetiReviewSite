@@ -24,6 +24,7 @@ from evidence_core.source import Sources, split_statement
 from evidence_core.status import Status, classify
 from evidence_core.store import Store, with_imports
 
+import check_suggestions
 import example_references
 import examples as examples_mod
 import roadmap_checks
@@ -169,6 +170,8 @@ class Inputs:
     commit_date: str = ""
     #: a checkout of the roadmaps (TauCetiProject/TauCetiRoadmap), whose tagged Checks the examples are tied to
     roadmaps: Path | None = None
+    #: the file of suggested Checks (scripts/check_suggestions.py): answers of a model, shown as suggestions
+    suggestions: Path | None = None
     #: what each example's statement refers to, as Lean recorded it, when the dataset has it
     #: (`example_references.load`): (path, first line of the statement) → (its last line, the constants)
     example_refs: dict | None = None
@@ -196,7 +199,7 @@ def check_hasher(ds: Dataset, settings: dict) -> None:
 
 
 def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, settings: dict,
-         roadmaps: Path | None = None) -> Inputs:
+         roadmaps: Path | None = None, suggestions: Path | None = None) -> Inputs:
     """The dataset, the store and the stores it imports (fetched into ``imports`` by
     `evidence-store fetch-imports`), resolved by evidence-core. A dataset of another hasher than the store's is
     refused (`check_hasher`)."""
@@ -210,7 +213,7 @@ def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, 
         records, sources, read = st.records, {}, []
     ev = Evidence.resolve(records, ds, sources=sources)
     return Inputs(ds=ds, ev=ev, store=st, imports=read, sources=OneSource(source), settings=settings,
-                  commit_date=commit_date(source, ds.commit), roadmaps=roadmaps,
+                  commit_date=commit_date(source, ds.commit), roadmaps=roadmaps, suggestions=suggestions,
                   example_refs=(example_references.load(dataset, ds.commit) or (None,))[0])
 
 
@@ -274,6 +277,12 @@ class Site:
         #: The roadmaps' tagged Checks, and of each (its README, its line, its tag) the examples that carry its tag.
         self.checks = roadmap_checks.Checks.read(inp.roadmaps)
         self.carried: dict[tuple[str, int, str], list] = defaultdict(list)
+        #: The suggestions to show (`check_suggestions.shown`), and of each Check (its README, its line) the examples
+        #: suggested for it. A suggestion is a model's, for a reviewer to confirm: it is never a tie.
+        self.suggested = {k: r for k, r in (check_suggestions.load(inp.suggestions).items() if inp.suggestions else ())
+                          if check_suggestions.shown(r)} if self.checks.all else {}
+        self.current = check_suggestions.Current(check_suggestions.Roadmaps(inp.roadmaps)) if self.suggested else None
+        self.possibly: dict[tuple[str, int], list] = defaultdict(list)
 
     # --- what is known of each declaration ---------------------------------------------------------
 
@@ -497,19 +506,42 @@ class Site:
                     x.checks = list(filter(None, map(self.checks.of, roadmap_checks.leading_tags(x.doc))))
                     for c in x.checks:
                         self.carried[(c.file, c.line, c.written)].append(x)
+                    x.suggested = None if x.checks else self.suggestion(x)
+                    if x.suggested:
+                        self.possibly[(x.suggested["file"], x.suggested["line"])].append(x)
                 for name, rows in examples_mod.by_declaration(found).items():
                     d = ds.by_name[name]
                     shown = examples_mod.ranked(rows, paths.get(d.module, ""))[:examples_mod.SHOWN]
                     targets = list(dict.fromkeys(c.key for x in rows for c in x.checks))
+                    possible = [k for k in dict.fromkeys(x.suggested["key"] for x in rows if x.suggested)
+                                if k not in targets]
                     by_id[d.id] = {"n": len(rows), "x": [
                         {"file": x.path, "line": x.line, "end": x.end, "statement": x.statement,
                          **({"doc": x.doc} if x.doc else {}),
-                         **({"checks": [self.check_view(c) for c in x.checks]} if x.checks else {})} for x in shown],
-                        **({"targets": targets} if targets else {})}
+                         **({"checks": [self.check_view(c) for c in x.checks]} if x.checks else {}),
+                         **({"suggested": [{k: v for k, v in x.suggested.items() if k != "key"}]}
+                            if x.suggested else {})} for x in shown],
+                        **({"targets": targets} if targets else {}), **({"possible": possible} if possible else {})}
             self._examples = by_id, {"examples": len(found), "skipped": len(skipped), "declarations": len(by_id),
                                      "pairs": sum(len(x.names) for x in found),
                                      "exact": sum(x.exact for x in found), "text": sum(not x.exact for x in found)}
         return self._examples
+
+    def suggestion(self, x) -> dict | None:
+        """The roadmap Check a model suggested an example is (scripts/check_suggestions.py), as its entry gives it,
+        marked `suggested`: the roadmap, the target, the Check's line now and its text in short, with the model's
+        confidence and its reason. None unless the answer on file is about this statement (its hash) and a Check
+        that still reads the same (its text's hash), was confident enough, and the second model accepted it."""
+        row = self.suggested.get((x.path, check_suggestions.digest(x.statement)))
+        now = self.current.find(row["check"]["readme"], row["check"]["hash"]) if row else None
+        if not now:
+            return None
+        readme = row["check"]["readme"]
+        roadmap = readme[:-len("/README.md")].removeprefix("TauCetiRoadmap/")
+        return {"suggested": True, "roadmap": roadmap, "target": now["target"], "file": readme, "line": now["line"],
+                "url": self.checks.url(readme, now["line"]), "text": check_suggestions.brief(now["text"]),
+                "confidence": row["confidence"], "reason": row.get("reason", ""),
+                "key": f"{readme}#L{now['target_line']}"}
 
     def check_view(self, c) -> dict:
         """A roadmap Check as an example's entry names it: its tag, its roadmap and target (the heading it is
@@ -529,6 +561,7 @@ class Site:
             return None
         self.examples()
         targets = {}
+        place = lambda x: {"file": x.path, "line": x.line, "end": x.end}
         for key, checks in self.checks.targets().items():
             first = checks[0]
             rows = []
@@ -536,11 +569,19 @@ class Site:
                 carried = self.carried.get((c.file, c.line, c.written), [])
                 rows.append({"tag": c.written, "line": c.line, "url": self.checks.url(c.file, c.line),
                              "state": "passes" if carried else "missing",
-                             **({"examples": [{"file": x.path, "line": x.line, "end": x.end} for x in carried]}
-                                if carried else {})})
+                             **({"examples": [place(x) for x in carried]} if carried else {})})
             targets[key] = {"roadmap": first.roadmap, "target": first.target, "file": first.file,
                             "line": first.target_line, "url": self.checks.url(first.file, first.target_line),
                             "checks": rows}
+        # The suggestions, apart: under each target, the Checks (tagged or not) that a model suggested an example
+        # for, each marked `suggested`. A tagged Check's row above is not touched: "missing" stays "missing".
+        for (readme, line), xs in sorted(self.possibly.items()):
+            s = xs[0].suggested
+            target = targets.setdefault(s["key"], {
+                "roadmap": s["roadmap"], "target": s["target"], "file": readme, "line": int(s["key"].rsplit("#L", 1)[1]),
+                "url": self.checks.url(readme, int(s["key"].rsplit("#L", 1)[1])), "checks": []})
+            target.setdefault("suggested", []).append({"suggested": True, "line": line, "url": s["url"], "text": s["text"],
+                                                       "examples": [place(x) for x in xs]})
         return {"repo": roadmap_checks.REPO, "commit": self.checks.commit, "library": self.ds.commit,
                 "targets": targets}
 
@@ -553,7 +594,12 @@ class Site:
         self.examples()
         return {"repo": roadmap_checks.REPO, "commit": self.checks.commit, "checks": self.checks.counted.get("checks", 0),
                 "tagged": self.checks.counted.get("tagged", 0), "targets": len(self.checks.targets()),
-                "examples": len({id(x) for v in self.carried.values() for x in v}), "passing": len(self.carried)}
+                "examples": len({id(x) for v in self.carried.values() for x in v}), "passing": len(self.carried),
+                # What a model suggested and a second accepted (scripts/check_suggestions.py): never counted above.
+                **({"suggested": {"examples": sum(len(v) for v in self.possibly.values()), "checks": len(self.possibly),
+                                  "targets": len({v[0].suggested["key"] for v in self.possibly.values()}),
+                                  "model": check_suggestions.MODEL, "second": check_suggestions.SECOND,
+                                  "threshold": check_suggestions.THRESHOLD}} if self.possibly else {})}
 
     def exact_names(self, x) -> list[str] | None:
         """The declarations of the library an example's statement refers to, as Lean recorded them, when the dataset

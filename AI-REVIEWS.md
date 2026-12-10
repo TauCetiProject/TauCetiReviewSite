@@ -69,7 +69,12 @@ the recorded tests, of two kinds:
   or "missing" (`data/checks.json` has them all, by target, at the roadmaps' commit in `meta.json`).
   Use it for those; it knows nothing of a Check with no tag, which most are, nor of an example with
   none, and it does not say which declaration of the target a Check is about: the review is where the
-  Checks are recorded. It records only the target's Checks about this declaration: a
+  Checks are recorded. For a Check with no tag the page may show a suggestion, "possibly roadmap check:
+  …" under an example and "possibly covered by …" under Roadmap Checks (`"suggested": true` in the
+  data): an AI model's guess that a second model accepted, which nobody has confirmed. A suggestion is
+  not evidence. Read the Check and the example yourself; if the example does prove what the Check
+  states, record the Check in the review as you would any other, and that record, not the suggestion,
+  is what counts. It records only the target's Checks about this declaration: a
   target that states several declarations has Checks about the others, and those are left out. A
   tagged Check is a bullet of its own; a Check with no tag, a sentence of the target's prose, is
   mentioned only if it is about this declaration, in a sentence, and never given a tag of your own.

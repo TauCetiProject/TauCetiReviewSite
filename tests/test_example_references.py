@@ -5,6 +5,8 @@ name with its range and the range of its name; `references`, a list that alterna
 with its usages, each `[line, column, end line, end column, the declaration it is in]`, lines from 0 and columns in
 UTF-16 code units.
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -42,6 +44,12 @@ def ilean(module="Lib.M", shift=0):
                 [0, "Library.Elsewhere", "Library.other"], {"definition": None, "usages": [use(5, 31, 34)]},
                 [1, "Lib.M", "a local"], {"definition": None, "usages": [use(5, 9, 11)]},
             ]}
+
+
+def quietly(argv: list[str]) -> int:
+    """`main`, with what it prints kept from the test run's log: its warnings are written for GitHub's to show."""
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        return refs.main(argv)
 
 
 class Write(unittest.TestCase):
@@ -87,22 +95,22 @@ class Write(unittest.TestCase):
         self.assertFalse(self.out.exists() or self.out.with_name(self.out.name + ".part").exists())
 
     def test_without_ilean_files_nothing_is_written_and_the_job_goes_on(self):
-        self.assertEqual(refs.main(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
+        self.assertEqual(quietly(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
         self.assertFalse(self.out.exists() or self.out.with_name(self.out.name + ".part").exists())
         for other in ({"not": "an ilean", "references": "nor this"}, {**ilean(), "module": "Lib.Other"},
                       {**ilean(), "references": {"c:Lib.foo": {"usages": []}}},  # the form of an earlier Lean
                       {**ilean(), "references": ["c:Lib.foo", {"usages": []}]}):
             self.put(other)
-            self.assertEqual(refs.main(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
+            self.assertEqual(quietly(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
             self.assertFalse(self.out.exists(), other)
         self.put({"not": "an ilean", "references": "nor this"})
-        self.assertEqual(refs.main(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
+        self.assertEqual(quietly(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
         self.assertFalse(self.out.exists() or self.out.with_name(self.out.name + ".part").exists())
         (self.il / "M.ilean").write_text("{ cut short", encoding="utf-8")
-        self.assertEqual(refs.main(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
+        self.assertEqual(quietly(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
         self.assertFalse(self.out.exists())
         self.put(ilean())
-        self.assertEqual(refs.main(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
+        self.assertEqual(quietly(["--source", str(self.root), "--root", "Lib", "--out", str(self.out)]), 0)
         self.assertTrue(self.out.exists())
 
     def test_a_file_of_another_form_is_not_read(self):

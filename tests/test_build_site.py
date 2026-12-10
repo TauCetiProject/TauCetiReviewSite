@@ -122,7 +122,7 @@ class MetaTests(unittest.TestCase):
                                                                  "Fixture.IsSmall")})
         double = shard["decls"][ids["Fixture.double"]]
         self.assertEqual(double["n"], 2)
-        self.assertEqual(double["x"], [
+        self.assertEqual([{k: v for k, v in x.items() if k != "suggested"} for x in double["x"]], [
             {"file": "Fixture/Uses.lean", "line": 28, "end": 29, "statement": "example : double 3 = 6",
              "doc": "*test_double_three*: the double of three.", "checks": [CHECK]},
             {"file": "Fixture/Uses.lean", "line": 32, "end": 33,
@@ -146,8 +146,11 @@ class MetaTests(unittest.TestCase):
         # (2026-12-09) Only a tag ties an example to a roadmap Check, letter for letter, and only when one target alone
         # uses the tag (scripts/roadmap_checks.py). The fixture's roadmaps have 7 Checks, 5 of them tagged.
         m, checks = data("meta.json"), data("checks.json")
+        suggested = m["roadmaps"].pop("suggested")
         self.assertEqual(m["roadmaps"], {"repo": "TauCetiProject/TauCetiRoadmap", "commit": "", "checks": 7, "tagged": 5,
                                          "targets": 3, "examples": 2, "passing": 3})
+        self.assertEqual(suggested, {"examples": 1, "checks": 1, "targets": 1, "model": "claude-haiku-5-5",
+                                     "second": "gpt-6-astra", "threshold": 70})
         self.assertEqual((checks["repo"], checks["library"]), ("TauCetiProject/TauCetiRoadmap", "B"))
         target = checks["targets"]["TauCetiRoadmap/Doubling/README.md#L8"]
         self.assertEqual((target["roadmap"], target["target"], target["line"]), ("Doubling", "1.1 The double of a number", 8))
@@ -164,6 +167,29 @@ class MetaTests(unittest.TestCase):
         self.assertEqual([c["tag"] for c in small["x"][0]["checks"]], ["Double.test_small", "test_twelve"])
         self.assertNotIn("checks", shard["decls"][str(node_id("Fixture.triple"))]["x"][0])
         self.assertNotIn("targets", shard["decls"][str(node_id("Fixture.triple"))])
+
+    def test_a_models_suggestion_is_marked_one_and_changes_no_state(self):
+        # (2026-12-09) For the Checks no tag ties, a model's answers (scripts/check_suggestions.py) are shown as
+        # suggestions for a reviewer to confirm. Of the fixture's six on file one is shown: the others are of too
+        # little confidence, rejected by the second model, about a statement or a Check that reads otherwise now, or
+        # about an example a tag ties.
+        shard, checks = data("examples/0.json"), data("checks.json")
+        triple = shard["decls"][str(node_id("Fixture.triple"))]
+        self.assertEqual(triple["possible"], ["TauCetiRoadmap/Doubling/README.md#L20"])
+        self.assertNotIn("targets", triple)
+        (s,) = triple["x"][0]["suggested"]
+        self.assertEqual((s["suggested"], s["roadmap"], s["target"], s["line"], s["text"], s["confidence"]),
+                         (True, "Doubling", "1.2 Doubling and tripling", 22, "doubling, then once more, is tripling.", 95))
+        self.assertNotIn("checks", triple["x"][0])  # a suggestion is no tie
+        small = shard["decls"][str(node_id("Fixture.IsSmall"))]
+        self.assertTrue("suggested" not in small["x"][0] and "possible" not in small)
+        target = checks["targets"]["TauCetiRoadmap/Doubling/README.md#L20"]
+        self.assertEqual(target["checks"], [{"tag": "test_shared", "line": 22, "url": target["checks"][0]["url"], "state": "missing"}])
+        self.assertEqual(target["suggested"], [{"suggested": True, "line": 22, "url": target["checks"][0]["url"],
+                                                "text": "doubling, then once more, is tripling.",
+                                                "examples": [{"file": "Fixture/Uses.lean", "line": 32, "end": 33}]}])
+        self.assertEqual((m := data("meta.json"))["roadmaps"]["passing"], 3)
+        self.assertEqual(sum("suggested" in t for t in checks["targets"].values()), 1)
 
     def test_without_the_roadmaps_nothing_is_said_of_their_checks(self):
         dataset, store, imports = fixture_site.inputs(OUT / "noroadmaps")

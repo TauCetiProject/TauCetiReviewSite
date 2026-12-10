@@ -66,9 +66,9 @@ def write_packed(path: Path, data) -> Path:
 
 def build(dataset: Path, store: Path, out: Path, settings: dict, source: Path | None = None,
           imports: Path | None = None, web: Path = ROOT / "web", budget_mb: int = 950,
-          cap: int = site_data.CAP, roadmaps: Path | None = None) -> dict:
+          cap: int = site_data.CAP, roadmaps: Path | None = None, suggestions: Path | None = None) -> dict:
     started = time.time()
-    site = site_data.Site(site_data.load(dataset, store, imports, source, settings, roadmaps), cap=cap)
+    site = site_data.Site(site_data.load(dataset, store, imports, source, settings, roadmaps, suggestions), cap=cap)
     if out.exists():
         shutil.rmtree(out)
     if web.exists():
@@ -123,7 +123,7 @@ def main(argv: list[str]) -> int:
     a = p.parse_args(argv)
     try:
         result = build(a.dataset, a.store, a.out, load_settings(), a.source, a.imports, budget_mb=a.budget_mb,
-                       roadmaps=a.roadmaps)
+                       roadmaps=a.roadmaps, suggestions=ROOT / "data" / "check-suggestions.jsonl")
     except (SiteTooLarge, site_data.HasherMismatch) as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1
