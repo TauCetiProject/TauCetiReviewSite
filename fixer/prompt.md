@@ -34,10 +34,38 @@ wrong. Check every claim against the source.
 ## Tau Ceti's rules (its CI and its reviewers enforce them)
 
 - Change only Lean files below `TauCeti/`. A new file needs no import list: the lakefile builds every module.
-- No `sorry`, no axioms, no `native_decide`, no `set_option` of any kind (heartbeats included), no `meta` code,
-  elaborators, macros, notation, initializers, `#eval`, `run_cmd` or other commands that run code, and no imports
-  of `Lean`, `Lake` or `Mathlib.Lean`. Leave no `#check` or `#print` in a file.
-- No double quotes anywhere, comments and docstrings included.
+- No `sorry`, no axioms, no `native_decide`, no `set_option` (heartbeats included) but the one line
+  `set_option doc.verso true` described below, no `meta` code, elaborators, macros, notation, initializers, `#eval`,
+  `run_cmd` or other commands that run code, and no imports of `Lean`, `Lake` or `Mathlib.Lean`. Leave no `#check`
+  or `#print` in a file.
+- No double quotes anywhere, comments and docstrings included, but in the arguments of a Verso role (below).
+- Docstrings follow the syntax of the file they are in. Tau Ceti is converting its docstrings from Markdown to
+  Verso, file by file: a file's docstrings are Verso if it has the line `set_option doc.verso true` (at column 0,
+  after the imports, before the module docstring), or if it has no such line and its docstrings are plainly
+  written with roles (the option then comes from the library's settings); otherwise they are Markdown. Read the
+  file before you write in it, keep its syntax, and do not convert a file or mix the two. Leave that line where it
+  is. A new file takes the syntax of the file its declarations came from, or of its neighbours, with that line
+  written the same way if they have it.
+  - Markdown: Lean in bare backticks (`` `Foo.bar` ``), emphasis `*x*`, bold `**x**`, and no double quote.
+  - Verso: every code span takes a role, which the build checks. `` {name}`Foo.bar` `` names a constant as it
+    resolves where the docstring stands (`` {name (full := TauCeti.Foo.bar)}`bar` `` when the short name does not);
+    `` {forward}`TauCeti.Foo.bar` `` names a declaration of the same file that comes after the docstring, which in
+    a module docstring is every declaration of the file (it needs `import scripts.DocRoles`);
+    `` {lean}`n + 1` `` is a Lean term that elaborates with exactly the meaning the prose intends, the
+    declaration's variables in scope (not `1 - n` in `ℕ`, nor `(0, 1)` for an interval: use maths); `{tactic}`,
+    `{attr}`, `{option}` and `{module}` name those; `` {lit}`…` `` is code that names nothing checkable. Maths is
+    LaTeX, inline `` $`x^2` `` and displayed `` $$`\sum_i i` ``, never `$x^2$`. Emphasis is `_x_` and bold is `*x*`,
+    never `**x**`; a literal `*`, `_` or `[` in prose is escaped (`\*`, `\_`, `\[`). A link is `[text](url)`. A
+    citation is `{cite "key"}[A. Author, _Title_]`, with a key the library's bibliography has. When you rename or
+    move a declaration, update the roles that name it, in its own file and in the files that import it: a role
+    that no longer resolves fails the build.
+  - A double quote is allowed only in a Verso file, in the arguments of a role, around a plain key or name:
+    `{cite "key"}`, `{name (scope := "TauCeti.Other.Module")}`. Tau Ceti's source guard reads a comment that has a
+    double quote as code: such a comment may not contain `set_option`, `meta`, `unsafe`, `macro`, `elab`,
+    `initialize`, `#eval`, `run_cmd` or the like, even as prose.
+  - Building the module checks the roles. What builds and renders wrongly (`$x$`, `**x**`, a Markdown `*x*` that
+    is now bold) is reported by `lake lint` in Tau Ceti's CI, which you cannot run: read your docstrings back
+    against these rules. They are set out in full in `docs/verso-docstrings.md` of Tau Ceti.
 - No backwards compatibility: when you rename, move or replace a declaration, update every use in Tau Ceti and keep
   no alias, wrapper or deprecated name.
 - Mathlib's style: lines of at most 100 characters, a docstring on each public declaration, Mathlib's naming

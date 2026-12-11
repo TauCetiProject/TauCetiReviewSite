@@ -71,6 +71,23 @@ class PullRequestTests(unittest.TestCase):
         self.assertIn("claude-fable-5-1", body)
         self.assertIn("https://example.org/#/d/TauCeti.thing", body)
 
+    def test_a_verso_file_takes_a_citation(self):
+        # The file's own line makes its docstrings Verso, or the library's lakefile on main does: then a role's
+        # arguments may have a string, which a Markdown file's docstring may not (answerer/docfix.py).
+        cite = [{"file": "TauCeti/A.lean", "old": "never `0`", "new": "never `0` {cite \"key\"}[A]"}]
+        number, err = self.prs.propose(self.item, self.decl, self.verdict(edits=cite), BY)
+        self.assertIsNone(number)
+        self.assertIn("double quote", err)
+        self.assertEqual(self.prs.lakefile(), "")
+        seed = self.work.parent / "seed"
+        (seed / "lakefile.toml").write_text("leanOptions = { weak.doc.verso = true }\n")
+        git(seed, "add", "-A")
+        git(seed, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "verso")
+        git(seed, "push", "-q", str(self.work.parent / "origin.git"), "main")
+        number, err = self.prs.propose(self.item, self.decl, self.verdict(edits=cite), BY)
+        self.assertEqual((number, err), (77, None))
+        self.assertIn("{cite \"key\"}[A]", git(self.work, "show", "origin/answerer/abc123:TauCeti/A.lean"))
+
     def test_an_unknown_roadmap_is_none(self):
         self.prs.propose(self.item, self.decl, self.verdict(roadmap="Nonsense"), BY)
         body = next(c for c in self.gh_calls if c[0][:3] == ["gh", "pr", "create"])[1]

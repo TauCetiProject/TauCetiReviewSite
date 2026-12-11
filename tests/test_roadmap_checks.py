@@ -94,5 +94,37 @@ class Read(unittest.TestCase):
         self.assertEqual((lead(""), lead("Check 3: on `A = ℤ[X]`")), ([], []))
 
 
+class GuideSearchTests(unittest.TestCase):
+    """AI-REVIEWS.md tells a reviewer how to find the example that carries a Check's tag. Tau Ceti is converting its
+    docstrings to Verso, where emphasis is not written with asterisks; how the conversion writes a tag is not known
+    (2026-12-11), so the search the guide gives must find the tag however it is delimited."""
+
+    def test_the_search_finds_a_tag_in_markdown_or_verso(self):
+        import re
+        import subprocess
+        import tempfile
+        guide = (HERE.parent / "AI-REVIEWS.md").read_text(encoding="utf-8")
+        [pattern] = re.findall(r"`git grep -nE '([^'`]*noetherian[^'`]*)' -- TauCeti`", guide)
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "TauCeti" / "Examples"
+            lib.mkdir(parents=True)
+            written = {"Markdown.lean": "/-- *test_noetherian*: over a Noetherian ring. -/",
+                       "Verso.lean": "/-- _test\\_noetherian_: over a Noetherian ring. -/",
+                       "VersoBold.lean": "/-- *test\\_noetherian*: over a Noetherian ring. -/",
+                       "VersoPlain.lean": "/-- _test_noetherian_: over a Noetherian ring. -/",
+                       "VersoRole.lean": "/-- {lit}`test_noetherian`: over a Noetherian ring. -/",
+                       "Other.lean": "/-- *test_artinian*: over an Artinian ring, a test of Noetherian flavour. -/"}
+            for name, text in written.items():
+                (lib / name).write_text(text + "\nexample : True := trivial\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "-A"], check=True)
+            out = subprocess.run(["git", "-C", tmp, "grep", "-nE", pattern, "--", "TauCeti"],
+                                 capture_output=True, text=True, check=True).stdout
+        found = sorted(line.split(":")[0].rsplit("/", 1)[-1] for line in out.splitlines())
+        self.assertEqual(found, sorted(set(written) - {"Other.lean"}))
+        # the old advice, the tag between asterisks, finds the Markdown form alone
+        self.assertNotIn("'\\*test_noetherian\\*'", guide)
+
+
 if __name__ == "__main__":
     unittest.main()
