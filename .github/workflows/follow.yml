@@ -79,8 +79,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 scripts/prune.py
+  # The reviews the bridges carry to the new dataset (evidence-carries.yml), before the site is rebuilt.
+  carries:
+    needs: [pin, dataset]
+    if: "!cancelled() && needs.dataset.result == 'success'"
+    uses: ./.github/workflows/evidence-carries.yml
+    secrets: inherit  # the carrier App's private key
+    permissions:
+      contents: read
+      actions: write  # evidence-carries.yml asks for it; without it GitHub refuses to start the run
   site:
-    needs: [pin, dataset, named]
+    needs: [pin, dataset, named, carries]
     if: "!cancelled() && needs.pin.result == 'success' && (needs.dataset.result == 'success' || needs.dataset.result == 'skipped') && (needs.pin.outputs.moved == 'true' || needs.named.outputs.recorded == 'true')"
     uses: ./.github/workflows/pages.yml
     permissions:

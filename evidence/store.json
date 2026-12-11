@@ -14,5 +14,18 @@
  "maintainers": [
   "CBirkbeck"
  ],
- "imports": []
+ "imports": [],
+ "bridges": [
+  {
+   "repo": "TauCetiProject/TauCetiBridges",
+   "datasets": {
+    "tag": "dataset-{commit12}",
+    "asset": "dataset.tar.gz"
+   }
+  }
+ ],
+ "carrier": {
+  "kind": "github",
+  "id": "tauceti-carrier[bot]"
+ }
 }

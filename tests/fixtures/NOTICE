@@ -8,3 +8,7 @@ roadmap/ is two READMEs written for this suite in the form of TauCetiProject/Tau
 reads their tagged Checks).
 docs/ holds four declarations' entries cut from Tau Ceti's API docs (https://taucetiproject.org/docs, built by
 doc-gen4 from TauCetiProject/TauCeti, Apache-2.0) as they were on 2026-10-26, each in a page of its own.
+carries/ holds the conformance vectors of LeanTrustBuilders/specs at 6ea588d0 (vectors/fixture-b, fixture-bridges,
+fixture-restored, records.jsonl, expected-carries.json; Apache-2.0): version B of the fixture, the module of its bridges
+(version A's `double` rebuilt and proved equal to version B's), version B extracted with that module and `--restored`,
+records made against version A with three carries to version B, and which of those carries is valid.
