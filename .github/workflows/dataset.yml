@@ -101,22 +101,34 @@ jobs:
           echo "EXTRACTOR_BIN=$bin" >> "$GITHUB_ENV"
       # Since Tau Ceti's Mathlib bump of 2026-11-19 the extraction no longer fits the runner's memory: two runs
       # ended with "the hosted runner lost communication with the server", two hours and three and a half hours
-      # into the next step, where the one before the bump took 118 minutes. Swap on whichever of the runner's
-      # disks has the room turns a runner that dies into a step that is slower; the job's limit is raised with it.
+      # into the next step, where the one before the bump took 118 minutes. Swap turns a runner that dies into a
+      # step that is slower; the job's limit is raised with it. 24 GB on one disk was not enough room by 2026-12-08:
+      # run 48160768787 had all 27.6 GB of its swap in use at part 7 (8.5 GB of memory left), and 14.7 GB of memory
+      # and 22.2 GB of swap in use while merging (1.2 GB of memory left). So swap goes on each of the runner's disks,
+      # up to 40 GB on each, leaving 6 GB on /mnt and 12 GB on the root disk for the dataset, its parts and its
+      # tarball. On today's runners /mnt is a directory of the root disk, which then gets one file: 32 GB of the 44 free on 2026-12-11 (the old rule, 24 GB only where 45 were free, added none from 2026-12-10 on, and every extraction died).
       - name: Swap for the extraction
         if: steps.published.outputs.done != 'true'
         run: |
-          where=/
-          if [ -d /mnt ] && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)" -gt "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" ]; then where=/mnt; fi
-          room=$(df --output=avail -BG "$where" | tail -1 | tr -dc 0-9)
-          if [ "$room" -ge 45 ]; then
-            file="${where%/}/extract.swap"
-            sudo fallocate -l 24G "$file" || sudo dd if=/dev/zero of="$file" bs=1M count=24576 status=none
+          n=0; seen=; root=$(df --output=source / | tail -1)
+          for where in /mnt /; do
+            [ -d "$where" ] || continue
+            fs=$(df --output=source "$where" | tail -1)
+            case " $seen " in *" $fs "*) continue;; esac   # /mnt can be a directory of the root disk
+            seen="$seen $fs"
+            room=$(df --output=avail -BG "$where" | tail -1 | tr -dc 0-9)
+            reserve=6; [ "$fs" = "$root" ] && reserve=12
+            size=$(( ${room:-0} - reserve )); [ "$size" -gt 40 ] && size=40
+            [ "$size" -ge 8 ] || { echo "only ${room}G free on $where ($fs): no swap there"; continue; }
+            file="${where%/}/extract-$n.swap"
+            sudo fallocate -l "${size}G" "$file" || sudo dd if=/dev/zero of="$file" bs=1M count=$((size * 1024)) status=none
+            # A swap file that cannot be turned on stops the job here (the step runs under bash -e), as before:
+            # the extraction must not start without it, with the file still taking the disk's room.
             sudo chmod 600 "$file" && sudo mkswap -q "$file" && sudo swapon "$file"
-          else
-            echo "::warning::only ${room}G free on $where: no swap added for the extraction"
-          fi
-          free -h | sed -n 1,3p; df -h "$where" | tail -1
+            n=$((n + 1)); echo "swap: ${size}G on $where ($fs)"
+          done
+          [ "$n" -gt 0 ] || echo "::warning::no room for swap on either disk: none added for the extraction"
+          free -h | sed -n 1,3p; df -h / /mnt 2>/dev/null | tail -n +2
       - name: Extract
         if: steps.published.outputs.done != 'true'
         working-directory: ${{ runner.temp }}/TauCeti
