@@ -3,7 +3,11 @@
 A change (`pr`) is published only if the checkout's changes pass the gate: only Lean files below `TauCeti/`
 changed; no added line has what Tau Ceti's source guard refuses or what could run code (`sorry`, `set_option`,
 `#eval`, elaborators, macros, initializers, `unsafe`, `IO`, a double quote, …); at most `MAX_ADDED` lines added; and
-the changed modules, with every module importing them, build again here, sealed off. Then it is committed on a
+the changed modules, with every module importing them, build again here, sealed off. A file whose docstrings are
+Verso (answerer/docfix.py says which, and why) may have two things of those: in a new file, the line
+`set_option doc.verso true` that makes them Verso; and a double quote around a plain string in the arguments of a
+role (`{cite "key"}`), in a doc comment with none of the tokens the source guard, which reads a comment with a
+double quote as code, would refuse there. Then it is committed on a
 branch of its own (`fixer/<record>-<time>`), pushed to the library's repository, the pull request opened, and the
 review answered on its issue: `/addressed <pull request>`, which records the link (scripts/pr_links.py).
 
@@ -22,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from answerer.clean import clean
+from answerer.docfix import VERSO_OPTION, doc_spans, guard_tokens, is_verso, without_role_strings
 from answerer.model import who
 from answerer.post import mark
 
@@ -88,6 +93,26 @@ def added_lines(work: Path) -> list[tuple[str, str]]:
     return out
 
 
+def as_checked(line: str, verso: bool, new_file: bool) -> str:
+    """An added line as the gate reads it. In a file whose docstrings are Verso, the plain strings in the arguments
+    of its roles are left out, and so is, in a new file, the line that makes its docstrings Verso."""
+    if not verso:
+        return line
+    if new_file and line.rstrip(" \t\r") == VERSO_OPTION:
+        return ""
+    return without_role_strings(line)
+
+
+def quoted_comment(text: str) -> str:
+    """Why Tau Ceti's source guard would refuse a doc comment of this file: it has a double quote, so the guard reads
+    it as code, and one of the guard's tokens. Empty if there is none."""
+    for start, end in doc_spans(text):
+        if found := guard_tokens(text[start:end]):
+            line = text.count("\n", 0, start) + 1
+            return f"the doc comment at line {line} has a double quote and {', '.join(found)}"
+    return ""
+
+
 def module_of(path: str) -> str:
     return path[:-len(".lean")].replace("/", ".")
 
@@ -106,10 +131,19 @@ def gate(work: Path, tools: WorkTools, root: str = "TauCeti") -> Gate:
     added = added_lines(work)
     if len(added) > MAX_ADDED:
         return Gate(False, f"{len(added)} lines added, more than {MAX_ADDED}", [], [])
+    lakefile = work / "lakefile.toml"
+    lakefile = lakefile.read_text(encoding="utf-8", errors="replace") if lakefile.is_file() else ""
+    texts = {p: (work / p).read_text(encoding="utf-8", errors="replace") for _, p in found if (work / p).is_file()}
+    verso = {p: is_verso(text, lakefile) for p, text in texts.items()}
+    new = {p for s, p in found if s.strip() in ("??", "A")}
     for f, line in added:
-        m = FORBIDDEN.search(line)
+        m = FORBIDDEN.search(as_checked(line, verso.get(f, False), f in new))
         if m:
             return Gate(False, f"an added line of {f} has {m.group(0)!r}, which Tau Ceti refuses or which could run code", [], [])
+    for f, text in sorted(texts.items()):
+        if verso[f] and (why := quoted_comment(text)):
+            return Gate(False, f"{f}: {why}, which Tau Ceti refuses: its source guard reads a comment with a double "
+                               "quote as code", [], [])
     files = sorted({p for _, p in found})
     kept = [p for s, p in found if "D" not in s]
     modules = sorted({module_of(p) for p in kept})

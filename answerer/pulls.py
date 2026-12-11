@@ -33,6 +33,14 @@ class PullRequests:
         return subprocess.run(["git", "-C", str(self.work), *args], capture_output=True, text=True, check=True,
                               timeout=600).stdout
 
+    def lakefile(self) -> str:
+        """The library's lakefile on `main`, which may make every file's docstrings Verso (`docfix.is_verso`); empty
+        if it has none by that name."""
+        try:
+            return self.git("show", "origin/main:lakefile.toml")
+        except subprocess.CalledProcessError:
+            return ""
+
     def propose(self, item: Any, decl: dict, verdict: dict, by: dict) -> tuple[int | None, str | None]:
         """The pull request's number, or None and why there is none."""
         path, edits = decl.get("path"), verdict.get("edits") or []
@@ -42,7 +50,7 @@ class PullRequests:
             return None, f"an edit is not to the declaration's own file, {path}"
         self.git("fetch", "-q", "origin", "main")
         text = self.git("show", f"origin/main:{path}")
-        new, err = apply_edits(text, edits)
+        new, err = apply_edits(text, edits, self.lakefile())
         if err:
             return None, err
         if new == text:
@@ -74,7 +82,8 @@ class PullRequests:
                 f"Raised on the [Tau Ceti review site]({self.site}#/d/{decl['name']}) as {what} by "
                 f"{who((item.record or {}).get('by') or {})}. The review answerer, an AI agent, checked it and proposes "
                 f"this change to the docstring only: the Lean is unchanged.\n\n"
-                f"Validation: each edit lies inside a doc comment and adds no comment delimiters or double quotes, "
+                f"Validation: each edit lies inside a doc comment and adds no comment delimiters, and no double quotes "
+                f"but in the arguments of a Verso role, in a comment with nothing the source guard refuses; "
                 f"its lines are at most 100 characters, and `lake build {module}` succeeds.\n\n"
                 f"Roadmap: {roadmap}\n\n"
                 f"🤖 Proposed by the Tau Ceti review answerer ({by['model']}).\n")

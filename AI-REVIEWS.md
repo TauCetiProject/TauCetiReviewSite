@@ -231,9 +231,14 @@ works without it.
    apply.
 4. **Run the roadmap's Checks.** A target may list Checks, its unit tests, each named by a tag in
    italics (*test_noetherian*) or by a backticked name. Once the target is formalised, a Check is an
-   `example` in Tau Ceti whose docstring starts with its tag, usually under `TauCeti/Examples/`
-   (`git grep -n '\*test_noetherian\*' -- TauCeti`), or a theorem of that name. For each Check of the
-   target, find whether it:
+   `example` in Tau Ceti whose docstring starts with its tag, usually under `TauCeti/Examples/`, or a
+   theorem of that name. Search for the tag's name alone, with `\\?` before each of its underscores
+   (`git grep -nE 'test\\?_noetherian' -- TauCeti`), and not for the asterisks around it: a Markdown
+   docstring writes the tag `*test_noetherian*`, but Tau Ceti is converting its docstrings to Verso,
+   where `*x*` is bold, emphasis is `_x_` and an underscore in prose may be escaped, so a converted
+   file may write it `_test\_noetherian_` or in some other way (how the conversion writes a tag is not
+   known yet). Then read what the search found: the tag heads the docstring of an `example`. For each
+   Check of the target, find whether it:
    - **passes**: it is there at the site's commit, it is about this declaration, and it has no `sorry`
      (Tau Ceti's CI builds every file; run `lake env lean <file>` if you can);
    - is **missing**: nothing carries its tag;

@@ -197,6 +197,41 @@ class GateTests(Checkout):
         self.assertEqual((g.files, g.modules), (["TauCeti/Foo.lean"], ["TauCeti.Bar", "TauCeti.Foo"]))
         self.assertEqual(self.calls[-1][-3:], ["build", "TauCeti.Bar", "TauCeti.Foo"])
 
+    def test_a_verso_file(self):
+        """A file whose docstrings are Verso: a new one may have the line that makes them so, and a role's arguments
+        a plain string; a double quote anywhere else is refused as ever, and so is a comment with a double quote
+        and something Tau Ceti's source guard, which reads such a comment as code, refuses."""
+        verso = ("import TauCeti.Foo\n\nset_option doc.verso true\n\n/-!\n# A module\n\nAfter {cite \"Jantzen2003\"}[J], with "
+                 "{name (scope := \"TauCeti.Bar\")}`bar` and $`x^2`.\n-/\n\n/-- _Twice_ {lean}`True`. -/\ntheorem t : True := trivial\n")
+        write = lambda content: self.tools.run("write_file", {"path": "TauCeti/Verso.lean", "content": content})  # noqa: E731
+        write(verso)
+        g = publish.gate(self.work, self.tools)
+        self.assertTrue(g.ok, g.why)
+        refuses = "refuses or which could run code"
+        for bad, why in [(verso + "/-- A \"word\". -/\ntheorem u : True := trivial\n", refuses),       # prose
+                         (verso + "def s : String := \"s\"\n", refuses),                               # code
+                         (verso + "/-- {lit}`\"s\"` -/\ntheorem u : True := trivial\n", refuses),      # a role's code
+                         (verso + "set_option maxHeartbeats 0 in\ntheorem u : True := trivial\n", refuses),
+                         (verso.replace("set_option doc.verso true", "set_option doc.verso true in"), refuses),
+                         (verso.replace("\nset_option doc.verso true", "\n set_option doc.verso true"), refuses),
+                         (verso + "/-- {cite \"k\"}[A] #eval 1 -/\ntheorem u : True := trivial\n", refuses),
+                         (verso.replace("# A module", "# A module on meta theory"), "line 5 has a double quote and meta")]:
+            write(bad)
+            self.assertIn(why, publish.gate(self.work, self.tools).why, bad)
+        (self.work / "TauCeti" / "Verso.lean").unlink()
+        # an existing file is not made Verso here: the line is let through in a new file only
+        self.tools.run("edit_file", {"path": "TauCeti/Foo.lean", "old": "theorem mul_measure",
+                                     "new": "set_option doc.verso true\n\ntheorem mul_measure"})
+        self.assertIn("'set_option', which Tau Ceti refuses", publish.gate(self.work, self.tools).why)
+        sh("git", "checkout", "-q", "--", "TauCeti/Foo.lean", cwd=self.work)
+        # once the library's lakefile makes every file Verso, a role's string needs no line in the file
+        (self.work / "lakefile.toml").write_text("leanOptions = { weak.doc.verso = true }\n", encoding="utf-8")
+        sh("git", "add", "lakefile.toml", cwd=self.work)
+        sh("git", "commit", "-qm", "lakefile", cwd=self.work)
+        self.tools.run("write_file", {"path": "TauCeti/Cited.lean", "content": "/-- See {cite \"key\"}[A]. -/\ntheorem t : True := trivial\n"})
+        g = publish.gate(self.work, self.tools)
+        self.assertTrue(g.ok, g.why)
+
     def test_refused(self):
         self.assertEqual(publish.gate(self.work, self.tools).why, "there are no changes")
         (self.work / "lakefile.toml").write_text("x", encoding="utf-8")
@@ -205,6 +240,10 @@ class GateTests(Checkout):
         for bad in ["  sorry", "set_option maxHeartbeats 0 in", "/-- a \"word\" -/", "#eval 1", "local macro x : term => y"]:
             self.tools.run("write_file", {"path": "TauCeti/Bad.lean", "content": f"theorem t : True := by\n{bad}\n"})
             self.assertIn("refuses or which could run code", publish.gate(self.work, self.tools).why, bad)
+        (self.work / "TauCeti" / "Bad.lean").unlink()
+        # a role with a string argument is Verso's: in a file whose docstrings are Markdown it is refused like any quote
+        self.tools.run("write_file", {"path": "TauCeti/Bad.lean", "content": "/-- See {cite \"key\"}[A]. -/\ntheorem t : True := trivial\n"})
+        self.assertIn("'\"', which Tau Ceti refuses", publish.gate(self.work, self.tools).why)
         (self.work / "TauCeti" / "Bad.lean").unlink()
         (self.work / "TauCeti" / "Link.lean").symlink_to(self.dir / "secret")
         self.assertIn("not plain files: TauCeti/Link.lean", publish.gate(self.work, self.tools).why)
