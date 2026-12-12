@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """The extractor releases this repository uses: those of one series (`extractor.series` in
-data/settings.json, `0.18`, which writes `ltb-dataset/2` hashed by `ltb-meaning/2`), from one repository
-(`extractor.repo`: the fork CBirkbeck/extractor, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0
-with signatures that keep binders' types and a structure's parents, and extraction part by part), the newest
-for each Lean toolchain. A new series is taken on deliberately, by changing the setting, never because one
-was published; a series with another hasher takes re-keying the store too (scripts/rekey.py).
+data/settings.json, `0.19`, which writes `ltb-dataset/2` hashed by `ltb-meaning/2` and `ltb-local/4`), from one
+repository (`extractor.repo`: LeanTrustBuilders/extractor, which from 0.19.0 has what this site took from the fork
+CBirkbeck/extractor's 0.18 releases until then: signatures that keep binders' types and a structure's parents, and
+extraction part by part), the newest for each Lean toolchain. A new series is taken on deliberately, by changing
+the setting, never because one was published; a series with another hasher takes re-keying the store too
+(scripts/rekey.py). The 0.19 series has releases from Lean 4.37.0-rc2 on: for an earlier toolchain `tag` and
+`install` fail, saying that the series has no release for it, and the pin (scripts/pin.py) passes over such a commit.
 
   python3 scripts/extractor.py toolchains                 the toolchains the series has a release for
   python3 scripts/extractor.py tag <toolchain>            the release for a toolchain (or a lean-toolchain file)

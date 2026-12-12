@@ -229,11 +229,14 @@ the Named page says whether AI agents' reviews count.
 | [Tests](.github/workflows/tests.yml) | on every change to a workflow or a test | runs the unit tests, which Pages runs only when the site or the store changes; among them, that every call of a workflow grants the permissions the called workflow asks for, without which GitHub refuses to start the run |
 
 The tools are pinned: evidence-core `v0.20.0`, evidence-store `v0.11.0` (`requirements.txt`, and the
-`ref` of the intake, label and check workflows), the extractor's 0.18 series (`data/settings.json`; from
-the fork `CBirkbeck/extractor`, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0 with two changes
-proposed upstream: signatures that print binders with their types and a structure's parents,
-LeanTrustBuilders/extractor#1, and extraction part by part, `--only-part` and `--merge-parts`, #2; until
-LeanTrustBuilders/extractor has them). The store imports no other store.
+`ref` of the intake, label and check workflows), the extractor's 0.19 series (`data/settings.json`; of
+LeanTrustBuilders/extractor, which from 0.19.0 has the two changes this site took from the fork
+`CBirkbeck/extractor` until then: signatures that print binders with their types and a structure's parents,
+LeanTrustBuilders/extractor#1, in 0.18.1, and extraction part by part, `--only-part`, `--parts-out` and
+`--merge-parts`, #2, in 0.19.0. Its datasets are those of the fork's 0.18.2 but for the version `meta.json` names,
+every hash included, so the move re-keyed nothing. The series has releases from Lean 4.37.0-rc2 on, and none for
+an earlier toolchain: a commit of Tau Ceti before its move to 4.37.0-rc2 cannot be extracted with it). The store
+imports no other store.
 
 **The hasher.** From 0.15.0 the extractor hashes by the rule `ltb-meaning/2` (S1 version 3), which erases the
 tactics that fill arguments by default, so that a Lean update rewriting `String` no longer makes stale whatever

@@ -17,8 +17,8 @@
   "upstream_docs": "https://leanprover-community.github.io/mathlib4_docs"
  },
  "extractor": {
-  "repo": "CBirkbeck/extractor",
-  "series": "0.18"
+  "repo": "LeanTrustBuilders/extractor",
+  "series": "0.19"
  },
  "hasher": {
   "meaning": "ltb-meaning/2",
