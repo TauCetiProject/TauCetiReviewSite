@@ -228,8 +228,11 @@ the Named page says whether AI agents' reviews count.
 | [Pages](.github/workflows/pages.yml) | after any of these | runs the tests, builds the site (`scripts/build_site.py`), checks it in a browser, and publishes it from `main` |
 | [Tests](.github/workflows/tests.yml) | on every change to a workflow or a test | runs the unit tests, which Pages runs only when the site or the store changes; among them, that every call of a workflow grants the permissions the called workflow asks for, without which GitHub refuses to start the run |
 
-The tools are pinned: evidence-core `v0.20.0`, evidence-store `v0.11.0` (`requirements.txt`, and the
-`ref` of the intake, label and check workflows), the extractor's 0.18 series (`data/settings.json`; from
+The tools are pinned: evidence-core `v0.21.0`, evidence-store `v0.11.2` (`requirements.txt`, and the
+`ref` of the intake, label and check workflows; not evidence-store `v0.11.0` or `v0.11.1`, which track a stale
+`build/lib/` that pip, cloning the default branch and then checking the tag out, installs in place of the
+sources once the default branch has moved past them: on 2026-12-14 that gave 0.8.0's command line, without
+`carries`), the extractor's 0.18 series (`data/settings.json`; from
 the fork `CBirkbeck/extractor`, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0 with two changes
 proposed upstream: signatures that print binders with their types and a structure's parents,
 LeanTrustBuilders/extractor#1, and extraction part by part, `--only-part` and `--merge-parts`, #2; until
