@@ -3,7 +3,7 @@
 # equal to its old version. The bridges and the hashes that say so are in the datasets of the repositories
 # evidence/store.json lists in `bridges` (TauCetiProject/TauCetiBridges: Tau Ceti at a pin, with the bridges of its
 # latest Mathlib bump, extracted with `trust-extract --restored`). This is evidence-store's carries workflow
-# (`evidence-store init` writes it for a store with a `carrier`; LeanTrustBuilders/evidence-store/carry at v0.11.0)
+# (`evidence-store init` writes it for a store with a `carrier`; LeanTrustBuilders/evidence-store/carry at v0.11.2)
 # with three changes:
 # - the library's dataset is the one the site shows (scripts/dataset_commit.py), not the newest release;
 # - it starts from the tip of main and pushes with a rebase, as intake does, since intake pushes to the store too;

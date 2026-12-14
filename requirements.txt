@@ -1,3 +1,5 @@
 # The LeanTrustBuilders tools this repository runs, pinned: moved on deliberately.
-evidence-core @ git+https://github.com/LeanTrustBuilders/evidence-core@v0.20.0
-evidence-store @ git+https://github.com/LeanTrustBuilders/evidence-store@v0.11.0
+# Not evidence-store v0.11.0 or v0.11.1: they track a stale build/lib/, which pip installs instead of the sources
+# once upstream's default branch has moved past the tag (README, "The tools are pinned").
+evidence-core @ git+https://github.com/LeanTrustBuilders/evidence-core@v0.21.0
+evidence-store @ git+https://github.com/LeanTrustBuilders/evidence-store@v0.11.2
