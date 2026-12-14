@@ -88,6 +88,9 @@ class DatasetWorkflowTests(unittest.TestCase):
         merge = runs(jobs["merge"])
         self.assertIn('scripts/guard.sh" -- "$EXTRACTOR_BIN" extract', merge)
         self.assertFalse([line for line in merge.splitlines() if "lake " in line.split("#")[0]])
+        # but Lean's toolchain, which the merge asks for its prefix (dry run 49380442944 stopped at once without it)
+        names = [s.get("name", "") for s in steps(jobs["merge"])]
+        self.assertLess(names.index("Lean"), names.index("Extract, the parts merged"))
         # Tau Ceti's cache fetched once for every part, which fetches itself only what it was not given
         self.assertIn("scripts/tauceti_cache.sh", runs(jobs["cache"]))
         self.assertIn('SEED="$RUNNER_TEMP/shared-cache" bash "$GITHUB_WORKSPACE/scripts/tauceti_cache.sh"', self.part_runs())

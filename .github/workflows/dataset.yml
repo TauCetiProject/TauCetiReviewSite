@@ -248,10 +248,11 @@ jobs:
           part: ${{ matrix.part }}
 
   # The parts merged into the dataset, and the rest as before. The merge imports nothing: it reads Tau Ceti's
-  # sources (to cut the modules as the parts were cut), lake-manifest.json and lean-toolchain, and asks git for the
-  # commit and whether the checkout is dirty. What follows reads the sources too (attributes.py, docs_signatures.py,
-  # check_signatures.py), the history (roadmaps.py blames it) and the network, never the build: no caches, no Lean,
-  # and so the runner's disk has room for the swap the merge needs, holding every part.
+  # sources (to cut the modules as the parts were cut), lake-manifest.json and lean-toolchain, asks Lean for its
+  # prefix, and asks git for the commit and whether the checkout is dirty. What follows reads the sources too
+  # (attributes.py, docs_signatures.py, check_signatures.py), the history (roadmaps.py blames it) and the network,
+  # never the build: no caches, only Lean's toolchain, and so the runner's disk has room for the swap the merge needs,
+  # holding every part.
   merge:
     needs: [plan, part, missing, again]
     if: >-
@@ -283,6 +284,14 @@ jobs:
           git clone -q https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
           git -C "$RUNNER_TEMP/TauCeti" checkout -q "$COMMIT"
           cat "$RUNNER_TEMP/TauCeti/lean-toolchain"
+      # The merge builds nothing and imports nothing, but asks Lean where it lives (lean --print-prefix): without a
+      # toolchain it stops at once with `no such file or directory` (dry run 49380442944, 2026-12-14).
+      - name: Lean
+        working-directory: ${{ runner.temp }}/TauCeti
+        run: |
+          curl -sSfL --retry 5 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
       - name: The extractor, the release the plan chose
         run: |
           python3 scripts/extractor.py install "$EXTRACTOR_TAG" "$RUNNER_TEMP/extractor"
