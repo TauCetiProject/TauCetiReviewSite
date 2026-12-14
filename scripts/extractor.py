@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The extractor releases this repository uses: those of one series (`extractor.series` in
-data/settings.json, `0.18`, which writes `ltb-dataset/2` hashed by `ltb-meaning/2`), from one repository
-(`extractor.repo`: the fork CBirkbeck/extractor, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0
-with signatures that keep binders' types and a structure's parents, and extraction part by part), the newest
-for each Lean toolchain. A new series is taken on deliberately, by changing the setting, never because one
+data/settings.json, `0.20`, which writes `ltb-dataset/2` hashed by `ltb-meaning/2` and `ltb-local/4`), from one
+repository (`extractor.repo`: LeanTrustBuilders/extractor, which has what this site took from the fork
+CBirkbeck/extractor's 0.18 releases until 2026-12-14: signatures that keep binders' types and a structure's
+parents, extraction part by part, Verso module docstrings), the newest for each Lean toolchain. A new series is taken on deliberately, by changing the setting, never because one
 was published; a series with another hasher takes re-keying the store too (scripts/rekey.py).
 
   python3 scripts/extractor.py toolchains                 the toolchains the series has a release for

@@ -31,9 +31,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s["bulk_issue"], 1284)  # #1247 until 2026-12-08, when it was full
         self.assertEqual(s["site"]["url"], "https://taucetiproject.github.io/TauCetiReviewSite/")
         self.assertEqual(s["library"]["repo"], "TauCetiProject/TauCeti")
-        # The fork's 0.18 series: LeanTrustBuilders/extractor 0.18.0 (ltb-meaning/2) with signatures that keep binders'
-        # types and a structure's parents, and extraction part by part, until LeanTrustBuilders/extractor has them.
-        self.assertEqual(s["extractor"], {"repo": "CBirkbeck/extractor", "series": "0.18"})
+        # LeanTrustBuilders/extractor's 0.20 series (ltb-meaning/2, ltb-local/4: the hashes of the fork CBirkbeck/extractor
+        # 0.18.3 it replaced, so the store's hasher stays), whose bridges datasets give each carry its relation.
+        self.assertEqual(s["extractor"], {"repo": "LeanTrustBuilders/extractor", "series": "0.20"})
+        self.assertEqual(s["hasher"], {"meaning": "ltb-meaning/2", "local": "ltb-local/4"})
+        # A carry through a structure's bridge (up-to) is neither written nor counted until the owner decides.
+        self.assertEqual(s["carries"], {"up_to": "skip"})
         # The hasher the store's records are keyed by, which the build asks of its dataset (scripts/rekey.py moves it).
         self.assertIn(s["hasher"]["meaning"], ("ltb-meaning/1", "ltb-meaning/2"))
         self.assertEqual(s["voyager"]["topic"], "new results")

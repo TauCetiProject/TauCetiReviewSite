@@ -21,6 +21,16 @@ class ExtractorTests(unittest.TestCase):
     def test_another_series_is_not_taken(self):
         self.assertEqual(extractor.supported(TAGS, "0.14"), {"4.37.0-rc1": "v0.14.0-lean-v4.37.0-rc1"})
 
+    #: LeanTrustBuilders/extractor's releases on 2026-12-14, newest first (as `gh release list` gives them).
+    UPSTREAM = ["v0.20.1-lean-v4.37.0-rc1", "v0.20.1-lean-v4.37.0-rc2", "v0.20.0-lean-v4.37.0-rc1",
+                "v0.20.0-lean-v4.37.0-rc2", "v0.19.1-lean-v4.37.0-rc2", "v0.19.0-lean-v4.37.0-rc2",
+                "v0.18.0-lean-v4.37.0-rc2", "v0.18.0-lean-v4.37.0-rc1", "v0.16.0-lean-v4.36.0", "v4.34.0-rc2"]
+
+    def test_the_0_20_series_takes_its_newest_patch_for_each_toolchain(self):
+        self.assertEqual(extractor.supported(self.UPSTREAM, "0.20"),
+                         {"4.37.0-rc1": "v0.20.1-lean-v4.37.0-rc1", "4.37.0-rc2": "v0.20.1-lean-v4.37.0-rc2"})
+        self.assertEqual(extractor.supported(self.UPSTREAM, "0.19"), {"4.37.0-rc2": "v0.19.1-lean-v4.37.0-rc2"})
+
     def test_toolchain_of(self):
         self.assertEqual(extractor.toolchain_of("leanprover/lean4:v4.36.0-rc1\n"), "4.36.0-rc1")
         self.assertEqual(extractor.toolchain_of("v4.35.0"), "4.35.0")
