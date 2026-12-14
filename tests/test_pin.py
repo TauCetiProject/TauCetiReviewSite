@@ -132,5 +132,36 @@ class PinTests(unittest.TestCase):
                          "leanprover--lean4---v4.36.0-rc1/abc.jsonl")
 
 
+class ExtractorInstallTests(unittest.TestCase):
+    """dataset.yml's jobs install the one release its plan chose, by its tag (2026-12-14): a release published
+    while the parts run would otherwise extract some of them, and the merge refuses parts of another release."""
+
+    SETTINGS = {"extractor": {"repo": "x/e", "series": "0.13"}}
+
+    def run_main(self, argv):
+        installed, printed = [], []
+        with mock.patch.object(extractor, "load_settings", return_value=self.SETTINGS), \
+             mock.patch.object(extractor, "release_tags", return_value=TAGS) as tags, \
+             mock.patch.object(extractor, "install", side_effect=lambda *a: installed.append(a)), \
+             mock.patch("builtins.print", side_effect=lambda *a, **k: printed.append(a[0] if a else "")):
+            code = extractor.main(argv)
+        return code, installed, printed, tags.called
+
+    def test_a_tag_of_the_series_is_installed_as_it_is(self):
+        code, installed, printed, listed = self.run_main(["install", "v0.13.0-lean-v4.35.0", "d"])
+        self.assertEqual((code, installed, printed[-1]), (0, [("x/e", "v0.13.0-lean-v4.35.0", Path("d"))],
+                                                          "v0.13.0-lean-v4.35.0"))
+        self.assertFalse(listed)  # not the newest for its toolchain (v0.13.1): the very one asked for
+
+    def test_a_tag_of_another_series_is_refused(self):
+        code, installed, _, _ = self.run_main(["install", "v0.14.0-lean-v4.37.0-rc1", "d"])
+        self.assertEqual((code, installed), (1, []))
+
+    def test_a_toolchain_installs_the_newest_of_the_series_as_before(self):
+        code, installed, printed, _ = self.run_main(["install", "leanprover/lean4:v4.35.0", "d"])
+        self.assertEqual((code, installed, printed[-1]), (0, [("x/e", "v0.13.1-lean-v4.35.0", Path("d"))],
+                                                          "v0.13.1-lean-v4.35.0"))
+
+
 if __name__ == "__main__":
     unittest.main()

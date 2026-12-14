@@ -9,6 +9,9 @@ was published; a series with another hasher takes re-keying the store too (scrip
   python3 scripts/extractor.py toolchains                 the toolchains the series has a release for
   python3 scripts/extractor.py tag <toolchain>            the release for a toolchain (or a lean-toolchain file)
   python3 scripts/extractor.py install <toolchain> <dir>  unpack that release into <dir>; print its tag
+  python3 scripts/extractor.py install <tag> <dir>        unpack that very release of the series, which `tag`
+                                                          chose in another job: the jobs of one extraction
+                                                          (dataset.yml) must all run the same release
 """
 from __future__ import annotations
 
@@ -68,6 +71,17 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] not in ("toolchains", "tag", "install") or (argv[0] != "toolchains" and len(argv) < 2):
         print(__doc__, file=sys.stderr)
         return 2
+    m = TAG.match(argv[1]) if argv[0] == "install" else None
+    if m:
+        if len(argv) < 3:
+            print(__doc__, file=sys.stderr)
+            return 2
+        if (int(m[1]), int(m[2])) != tuple(int(x) for x in series.split(".")):
+            print(f"::error::{argv[1]} is not a release of the extractor's series {series}", file=sys.stderr)
+            return 1
+        install(repo, argv[1], Path(argv[2]))
+        print(argv[1])
+        return 0
     table = supported(release_tags(repo), series)
     if argv[0] == "toolchains":
         print("\n".join(table))
