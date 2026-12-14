@@ -70,6 +70,12 @@ class DatasetWorkflowTests(unittest.TestCase):
         words = wf["env"]["EXTRACT"].split()
         self.assertEqual(jobs["part"]["strategy"]["matrix"]["part"], list(range(int(words[words.index("--parts") + 1]))))
         self.assertFalse(jobs["part"]["strategy"]["fail-fast"])  # the others go on; a failed one is tried again
+        # A part that failed fails no run by itself: a run whose part was extracted again succeeds, and follow.yml's
+        # jobs after the dataset wait for its success (the stub run 49380649835 of 2026-12-14 failed without this).
+        self.assertTrue(jobs["part"]["continue-on-error"])
+        self.assertNotIn("continue-on-error", jobs["again"])  # tried again and failed: no dataset, a failed run
+        self.assertNotIn("needs.part.result", jobs["missing"]["if"])  # always asked: part's result is success
+        self.assertIn("needs.missing.outputs.parts == '[]' || needs.again.result == 'success'", jobs["merge"]["if"])
         for name in ("part", "again"):  # the same steps, whether first or again
             action = next(s for s in steps(jobs[name]) if s.get("uses", "").startswith("./"))
             self.assertEqual((action["uses"], action["with"]), ("./.github/actions/extract-part",

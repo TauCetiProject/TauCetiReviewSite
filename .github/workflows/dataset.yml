@@ -164,12 +164,15 @@ jobs:
   # do not build itself, as it fetches the caches anyway for the build. At one commit the caches give each runner the
   # same list; should they not, the merge, which cuts by part 0's list, fails wherever that list cut a part otherwise
   # (where it did not, the part is the same). Without fail-fast: the other parts go on, and a part that failed is
-  # extracted again below, on its own.
+  # extracted again below, on its own. A part that failed does not fail the run (continue-on-error): whether the run
+  # has every part is `missing`'s to say, and a run whose part was extracted again publishes and succeeds, which
+  # follow.yml's later jobs (named, prune, carries, site) wait for.
   part:
     needs: [plan, cache]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -190,10 +193,11 @@ jobs:
           part: ${{ matrix.part }}
 
   # The parts that failed, read from the run's artifacts: a part is there once its job has uploaded it. More than three
-  # missing is not chance (a runner lost, a cache refused) but something every part meets: no part is tried again.
+  # missing is not chance (a runner lost, a cache refused) but something every part meets: no part is tried again,
+  # and the run fails.
   missing:
     needs: [plan, part]
-    if: ${{ !cancelled() && needs.plan.outputs.done != 'true' && needs.part.result == 'failure' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -252,8 +256,7 @@ jobs:
     needs: [plan, part, missing, again]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true'
-      && (needs.part.result == 'success' || needs.again.result == 'success'
-      || (needs.missing.result == 'success' && needs.missing.outputs.parts == '[]')) }}
+      && needs.missing.result == 'success' && (needs.missing.outputs.parts == '[]' || needs.again.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
