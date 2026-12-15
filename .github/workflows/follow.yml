@@ -54,6 +54,7 @@ jobs:
     permissions:
       contents: write
       issues: write  # dataset.yml asks for it; without it GitHub refuses to start the run
+      actions: read  # and this, for the parts that failed (its job `missing`)
   named:
     needs: [pin, dataset]
     if: "!cancelled() && needs.pin.outputs.moved == 'true' && needs.dataset.result == 'success'"

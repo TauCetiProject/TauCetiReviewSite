@@ -34,26 +34,80 @@ def asked(wf: dict) -> dict[str, int]:
 
 
 class DatasetWorkflowTests(unittest.TestCase):
+    """dataset.yml: plan, cache, the parts (each on a runner of its own, .github/actions/extract-part), the merge."""
+
+    def part_action(self) -> dict:
+        return yaml.safe_load((WORKFLOWS.parent / "actions" / "extract-part" / "action.yml").read_text(encoding="utf-8"))
+
+    def part_runs(self) -> str:
+        return "\n".join(s.get("run", "") for s in self.part_action()["runs"]["steps"])
+
     def test_dataset_extracts_with_the_pinned_series_and_publishes(self):
         wf = load("dataset.yml")
         self.assertIn("workflow_call", wf["on"])
         self.assertIn("workflow_dispatch", wf["on"])
-        job = wf["jobs"]["extract"]
-        self.assertTrue(any(s.get("uses", "").startswith("astral-sh/setup-uv@") for s in steps(job)),
+        self.assertTrue(any(s.get("uses", "").startswith("astral-sh/setup-uv@") for s in self.part_action()["runs"]["steps"]),
                         "Tau Ceti's lake-cache-get.sh runs uvx")
-        text = runs(job)
-        self.assertIn("scripts/extractor.py install", text)
-        for arg in ("--parts 8", "--jobs 1", "--skip-modules-file", "--no-statements", "--no-upstream-docs"):
-            self.assertIn(arg, text)
+        self.assertIn("scripts/extractor.py tag", runs(wf["jobs"]["plan"]))  # the release, chosen once
+        self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', self.part_runs())  # and installed by its tag
+        self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', runs(wf["jobs"]["merge"]))
+        for arg in ("--parts 8", "--no-statements", "--no-upstream-docs"):
+            self.assertIn(arg, wf["env"]["EXTRACT"])
         # The signature, as the docs show it (section variables included), is what a declaration's page shows.
-        self.assertNotIn("--no-signatures", text)
-        self.assertIn('gh release create "$TAG"', text)
-        self.assertIn('gh release upload "$TAG"', text)  # replacing the dataset of a commit
+        self.assertNotIn("--no-signatures", wf["env"]["EXTRACT"])
+        for arg in ("$EXTRACT", "--skip-modules-file", '--only-part "$PART"', "--parts-out"):
+            self.assertIn(arg, self.part_runs())
+        merge = runs(wf["jobs"]["merge"])
+        for arg in ("$EXTRACT", "--skip-modules-file", "--merge-parts"):
+            self.assertIn(arg, merge)
+        self.assertIn('gh release create "$TAG"', merge)
+        self.assertIn('gh release upload "$TAG"', merge)  # replacing the dataset of a commit
         self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["replace"]["type"], "boolean")
 
+    def test_one_part_a_runner_then_one_merge_of_them_all(self):
+        wf = load("dataset.yml")
+        jobs = wf["jobs"]
+        words = wf["env"]["EXTRACT"].split()
+        self.assertEqual(jobs["part"]["strategy"]["matrix"]["part"], list(range(int(words[words.index("--parts") + 1]))))
+        self.assertFalse(jobs["part"]["strategy"]["fail-fast"])  # the others go on; a failed one is tried again
+        # A part that failed fails no run by itself: a run whose part was extracted again succeeds, and follow.yml's
+        # jobs after the dataset wait for its success (the stub run 49380649835 of 2026-12-14 failed without this).
+        self.assertTrue(jobs["part"]["continue-on-error"])
+        self.assertNotIn("continue-on-error", jobs["again"])  # tried again and failed: no dataset, a failed run
+        self.assertNotIn("needs.part.result", jobs["missing"]["if"])  # always asked: part's result is success
+        self.assertIn("needs.missing.outputs.parts == '[]' || needs.again.result == 'success'", jobs["merge"]["if"])
+        for name in ("part", "again"):  # the same steps, whether first or again
+            action = next(s for s in steps(jobs[name]) if s.get("uses", "").startswith("./"))
+            self.assertEqual((action["uses"], action["with"]), ("./.github/actions/extract-part",
+                                                                 {"part": "${{ matrix.part }}"}))
+        self.assertEqual(jobs["again"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.missing.outputs.parts) }}")
+        self.assertEqual(jobs["merge"]["needs"], ["plan", "part", "missing", "again"])
+        # a part under lake env, the merge without it (it imports nothing); both kept below the runner's memory
+        self.assertIn('$timed bash "$GITHUB_WORKSPACE/scripts/guard.sh" -- \\\n  lake env "$EXTRACTOR_BIN" extract $EXTRACT',
+                      self.part_runs())
+        merge = runs(jobs["merge"])
+        self.assertIn('scripts/guard.sh" -- "$EXTRACTOR_BIN" extract', merge)
+        self.assertFalse([line for line in merge.splitlines() if "lake " in line.split("#")[0]])
+        # but Lean's toolchain, which the merge asks for its prefix (dry run 49380442944 stopped at once without it)
+        names = [s.get("name", "") for s in steps(jobs["merge"])]
+        self.assertLess(names.index("Lean"), names.index("Extract, the parts merged"))
+        # Tau Ceti's cache fetched once for every part, which fetches itself only what it was not given
+        self.assertIn("scripts/tauceti_cache.sh", runs(jobs["cache"]))
+        self.assertIn('SEED="$RUNNER_TEMP/shared-cache" bash "$GITHUB_WORKSPACE/scripts/tauceti_cache.sh"', self.part_runs())
+        self.assertEqual(jobs["missing"]["permissions"], {"actions": "read"})
+
+    def test_a_dry_run_publishes_nothing(self):
+        wf = load("dataset.yml")
+        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["dry_run"]["type"], "boolean")
+        self.assertIn('[ "$GITHUB_REF" != "refs/heads/main" ]', runs(wf["jobs"]["plan"]))  # off main, always
+        named = {s.get("name"): s for s in steps(wf["jobs"]["merge"])}
+        self.assertEqual(named["Publish"]["if"], "needs.plan.outputs.dry_run != 'true'")
+        self.assertIn('if [ "$DRY_RUN" = "true" ]', named["The signatures say what the docs say"]["run"])  # no issue
+        self.assertEqual(named["The dataset, as an artifact of the run (a dry run)"]["if"], "needs.plan.outputs.dry_run == 'true'")
+
     def test_the_statements_come_from_the_docs_before_the_check_and_the_publishing(self):
-        names = [s.get("name", "") for s in steps(load("dataset.yml")["jobs"]["extract"])]
-        text = [s.get("run", "") for s in steps(load("dataset.yml")["jobs"]["extract"])]
+        job = load("dataset.yml")["jobs"]["merge"]
+        names, text = [s.get("name", "") for s in steps(job)], [s.get("run", "") for s in steps(job)]
         at = lambda command: next(i for i, t in enumerate(text) if command in t)  # noqa: E731
         self.assertIn('python3 scripts/docs_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"',
                       text[at("scripts/docs_signatures.py")])
@@ -62,7 +116,7 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertLess(at("scripts/docs_signatures.py"), names.index("Publish"))
 
     def test_each_declarations_roadmap_before_the_publishing(self):
-        job = load("dataset.yml")["jobs"]["extract"]
+        job = load("dataset.yml")["jobs"]["merge"]
         names, text = [s.get("name", "") for s in steps(job)], [s.get("run", "") for s in steps(job)]
         at = lambda command: next(i for i, t in enumerate(text) if command in t)  # noqa: E731
         step = text[at("scripts/roadmaps.py")]
@@ -74,6 +128,13 @@ class DatasetWorkflowTests(unittest.TestCase):
         clone = text[at("git clone")]
         self.assertNotIn("--filter", clone)
         self.assertNotIn("--depth", clone)
+
+    def test_the_examples_references_come_from_part_0s_build(self):
+        step = next(s for s in self.part_action()["runs"]["steps"] if "scripts/example_references.py" in s.get("run", ""))
+        self.assertEqual(step["if"], "inputs.part == '0'")
+        self.assertIn("|| echo \"::warning::", step["run"])  # it cannot stop a dataset
+        merge = runs(load("dataset.yml")["jobs"]["merge"])
+        self.assertIn('"$RUNNER_TEMP/dataset/example-references.jsonl"', merge)
 
     def test_follow_pins_extracts_and_prunes(self):
         wf = load("follow.yml")
