@@ -196,7 +196,7 @@ class CarriesWorkflowTests(unittest.TestCase):
         text = runs(wf["jobs"]["carry"])
         self.assertIn("pip install -q -r requirements.txt", text)  # the evidence-store the rest of the site pins
         self.assertIn("python3 scripts/dataset_commit.py", text)
-        order = [text.index(s) for s in ("evidence-store carries --store evidence --dataset", "--write",
+        order = [text.index(s) for s in ("python3 scripts/carries.py --store evidence --dataset", "--write",
                                          'evidence-store check --store evidence --base HEAD --author "$login" "${given[@]}"',
                                          'git push -q origin "HEAD:$BRANCH"')]
         self.assertEqual(order, sorted(order))
@@ -300,7 +300,7 @@ class IntakeTests(unittest.TestCase):
         action = yaml.safe_load((ACTIONS / "intake" / "action.yml").read_text(encoding="utf-8"))
         self.assertEqual(action["runs"]["using"], "composite")
         self.assertEqual(action["inputs"]["sweep"]["default"], "--sweep-days 14")
-        self.assertEqual(intake_step(load("evidence-intake.yml")["jobs"]["intake"])["with"]["ref"], "v0.11.2")
+        self.assertEqual(intake_step(load("evidence-intake.yml")["jobs"]["intake"])["with"]["ref"], "v0.12.0")
         named = {s.get("name"): s for s in action["runs"]["steps"]}
         self.assertEqual(named["evidence-store"]["run"],
                          'pip install -q "git+https://github.com/LeanTrustBuilders/evidence-store@${{ inputs.ref }}"')

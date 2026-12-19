@@ -229,15 +229,18 @@ the Named page says whether AI agents' reviews count.
 | [Pages](.github/workflows/pages.yml) | after any of these | runs the tests, builds the site (`scripts/build_site.py`), checks it in a browser, and publishes it from `main` |
 | [Tests](.github/workflows/tests.yml) | on every change to a workflow or a test | runs the unit tests, which Pages runs only when the site or the store changes; among them, that every call of a workflow grants the permissions the called workflow asks for, without which GitHub refuses to start the run |
 
-The tools are pinned: evidence-core `v0.21.0`, evidence-store `v0.11.2` (`requirements.txt`, and the
+The tools are pinned: evidence-core `v0.22.0`, evidence-store `v0.12.0` (`requirements.txt`, and the
 `ref` of the intake, label and check workflows; not evidence-store `v0.11.0` or `v0.11.1`, which track a stale
 `build/lib/` that pip, cloning the default branch and then checking the tag out, installs in place of the
 sources once the default branch has moved past them: on 2026-12-14 that gave 0.8.0's command line, without
-`carries`), the extractor's 0.18 series (`data/settings.json`; from
-the fork `CBirkbeck/extractor`, whose 0.18 releases are LeanTrustBuilders/extractor 0.18.0 with two changes
-proposed upstream: signatures that print binders with their types and a structure's parents,
-LeanTrustBuilders/extractor#1, and extraction part by part, `--only-part` and `--merge-parts`, #2; until
-LeanTrustBuilders/extractor has them). The store imports no other store.
+`carries`), and the extractor's 0.20 series of LeanTrustBuilders/extractor (`data/settings.json`), which has what
+the site took from the fork `CBirkbeck/extractor` until 2026-12-14 (signatures that print binders with their types
+and a structure's parents, extractor#1; extraction part by part, #2; a Verso module docstring rendered, #3). Its
+datasets are those of the fork's 0.18.3 but for the version `meta.json` names, every hash and every facet included
+(compared on 2026-12-14 on the extractor's fixture and on 110,182 declarations of Mathlib a7bad5a), so the move
+re-keyed nothing. evidence-core 0.22 reads the bridges datasets of trust-extract 0.20 (`bridge.restored/2`, each row
+with its relation), and only those: a carry is planned from a `bridge.restored/1` dataset by evidence-core 0.21 and
+earlier, which read a `/2` row as `eq` whatever its relation. The store imports no other store.
 
 **The hasher.** From 0.15.0 the extractor hashes by the rule `ltb-meaning/2` (S1 version 3), which erases the
 tactics that fill arguments by default, so that a Lean update rewriting `String` no longer makes stale whatever
@@ -261,12 +264,19 @@ declaration resting on a bridged definition, its meaning hash with the bridged d
 hashes (the facet `bridge.restored`). When that is a review's own hash, the declaration differs from the
 version reviewed only where bridges prove the two versions equal, and the carrier adds a **carry** (S3): the
 review's key at the current version, citing the bridges, `defeq` when all are definitionally equal and `eq`
-otherwise. The review then counts as current, and its page says it was carried and by which bridges. The
+otherwise. The review then counts as current, and its page says it was carried and by which bridges. A **structure
+bridge** (TrustAnnotations' structure bridges, trust-extract 0.20, evidence-core 0.22) says less: that a structure
+Mathlib rewrote, a class re-bundled say, has the same data as its old version and equivalent `Prop` fields, and a
+review carried through one has the relation `up-to`. Whether such a carry counts is `carries.up_to` in
+`data/settings.json`: `skip` (the carrier does not write them; `scripts/carries.py`), `show` (written, and the review
+they would carry says so, but stays stale underneath and does not count), or `count` (they count as the others do,
+evidence-core's default); `skip` until the owner decides (`scripts/site_data.py`, `UP_TO`). The
 carrier is the GitHub App `tauceti-carrier`: the workflow commits and pushes with its installation token, as
 `tauceti-carrier[bot]`. The Evidence check refuses a carry by anyone but `carrier` (`evidence/store.json`) and one
 that its cited dataset does not justify. A definition no bridge can serve leaves the reviews above it as they were: a
-rewritten structure or class (no bridge can state that an old structure equals a new one), a definition
-whose arguments changed, or a goal not proved yet (an `open bridge` issue in TauCetiBridges).
+rewritten structure or class whose data changed, or whose axioms did (`ConditionallyCompleteLattice` at the bump of
+2026-12-12, which gained `sSup ∅ = ⊥` where there is a bottom), a definition whose arguments changed, or a goal not
+proved yet (an `open bridge` issue in TauCetiBridges).
 
 [TauCetiProject/TauCetiBridges]: https://github.com/TauCetiProject/TauCetiBridges
 [bridge-gen]: https://github.com/LeanTrustBuilders/bridge-gen
