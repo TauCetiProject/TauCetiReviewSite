@@ -196,7 +196,7 @@ class CarriesWorkflowTests(unittest.TestCase):
         text = runs(wf["jobs"]["carry"])
         self.assertIn("pip install -q -r requirements.txt", text)  # the evidence-store the rest of the site pins
         self.assertIn("python3 scripts/dataset_commit.py", text)
-        order = [text.index(s) for s in ("evidence-store carries --store evidence --dataset", "--write",
+        order = [text.index(s) for s in ("python3 scripts/evidence_intake.py carries --store evidence --dataset", "--write",
                                          'evidence-store check --store evidence --base HEAD --author "$login" "${given[@]}"',
                                          'git push -q origin "HEAD:$BRANCH"')]
         self.assertEqual(order, sorted(order))
