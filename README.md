@@ -330,7 +330,8 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
 
 ## Files
 
-- `evidence/`: the store (`store.json`, `records/*.jsonl`).
+- `evidence/`: the store (`store.json`, `records/*.jsonl`: a file a month, and once that reaches 50 MB further parts,
+  `2026-12.part002.jsonl` and on, since GitHub refuses a file over 100 MB; `scripts/store_parts.py`).
 - `data/settings.json`: the pin, the library, the packages outside it the site also asks about
   (`review_outside`: Mathlib), the extractor series, the hasher the store is keyed by, dataset retention, Voyager's topic, signing in
   (`signin`), and the names this repository had before (`formerly`): a repository moved keeps its issues

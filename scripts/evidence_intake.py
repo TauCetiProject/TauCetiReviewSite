@@ -29,7 +29,8 @@ The replies to an AI agent's yes of the earlier form say what agents do now, her
   python3 scripts/evidence_intake.py intake --repo OWNER/NAME --outcome FILE [--event PATH --event-name NAME] --sweep-open
   python3 scripts/evidence_intake.py apply --repo OWNER/NAME --outcome FILE
 
-Everything else is evidence-store's own: `python3 scripts/evidence_intake.py X` is `evidence-store X`.
+Everything else is evidence-store's own: `python3 scripts/evidence_intake.py X` is `evidence-store X`, but whatever
+adds records keeps the store's files below GitHub's limit (scripts/store_parts.py).
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ from evidence_store.intake import BULK_LABEL
 
 import pr_links
 import standard_intake
+import store_parts
 
 #: What GitHub says when it refuses for a while: the secondary limit on comments, or the hourly one.
 LIMITED = re.compile(r"rate limit", re.I)
@@ -167,6 +169,7 @@ def value(argv: list[str], flag: str, default: str = "") -> str:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    store_parts.install()
     repo, outcome_file = value(argv, "--repo"), value(argv, "--outcome")
     if argv[:1] == ["apply"]:
         for n in apply(json.loads(Path(outcome_file).read_text(encoding="utf-8")), repo):

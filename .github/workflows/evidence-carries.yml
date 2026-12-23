@@ -4,10 +4,12 @@
 # evidence/store.json lists in `bridges` (TauCetiProject/TauCetiBridges: Tau Ceti at a pin, with the bridges of its
 # latest Mathlib bump, extracted with `trust-extract --restored`). This is evidence-store's carries workflow
 # (`evidence-store init` writes it for a store with a `carrier`; LeanTrustBuilders/evidence-store/carry at v0.11.2)
-# with three changes:
+# with four changes:
 # - the library's dataset is the one the site shows (scripts/dataset_commit.py), not the newest release;
 # - it starts from the tip of main and pushes with a rebase, as intake does, since intake pushes to the store too;
-# - it runs Pages itself once it added carries.
+# - it runs Pages itself once it added carries;
+# - it adds them through scripts/evidence_intake.py, which starts a new record file before GitHub refuses the old
+#   one for its size (scripts/store_parts.py).
 # The carrier is the GitHub App tauceti-carrier (store.json `carrier`: its bot account, tauceti-carrier[bot]; the
 # variable CARRIER_APP_ID and the secret CARRIER_APP_PRIVATE_KEY; Contents read and write only). The carries are
 # committed and pushed with the App's installation token, so the Evidence check that the push starts sees the App
@@ -86,7 +88,8 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch -q origin "$BRANCH"
             git checkout -q -B "$BRANCH" "origin/$BRANCH"
-            evidence-store carries --store evidence --dataset "$RUNNER_TEMP/dataset" "${given[@]}" --write
+            # evidence-store carries, through our wrapper, which keeps the record files below GitHub's limit.
+            python3 scripts/evidence_intake.py carries --store evidence --dataset "$RUNNER_TEMP/dataset" "${given[@]}" --write
             if [ -z "$(git status --porcelain -- evidence)" ]; then echo "added=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             # The Evidence check, before pushing, as the push's own check will run it.
             evidence-store check --store evidence --base HEAD --author "$login" "${given[@]}"

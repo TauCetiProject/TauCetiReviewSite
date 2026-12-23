@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store_parts  # noqa: E402
 from common import ROOT, load_settings  # noqa: E402
 
 from evidence_core import Dataset  # noqa: E402
@@ -180,6 +181,7 @@ def main(argv: list[str]) -> int:
     rec_cmd.add_argument("--dataset", required=True)
     rec_cmd.add_argument("--store", default=str(STORE), help="the evidence store (default: evidence/)")
     args = p.parse_args(argv)
+    store_parts.install()
     v = load_settings()["voyager"]
     if args.cmd == "fetch":
         env = [os.environ.get(k, "") for k in ("ZULIP_SITE", "ZULIP_EMAIL", "ZULIP_API_KEY")]
