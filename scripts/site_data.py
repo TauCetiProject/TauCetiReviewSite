@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +21,8 @@ from evidence_core.coverage import Evidence, Policy, coverage, queue
 from evidence_core.dataset import Dataset, Decl
 from evidence_core.graphs import Graphs, is_auxiliary, is_machinery
 from evidence_core.source import Sources, split_statement
-from evidence_core.status import Status, classify
+from evidence_core.bridges import latest_carries
+from evidence_core.status import CURRENT, Status, classify
 from evidence_core.store import Store, with_imports
 
 import check_suggestions
@@ -32,17 +33,6 @@ import standard
 from common import fnv_shard, header
 from compact import CompactDataset
 
-#: evidence-core's `docs.ITEM_HEAD` (from 0.17.0), the head of a module docstring's list item ("`ucb K c`, `ucb'`: …"),
-#: is `^((?:`[^`]+`[\s,]*(?:and|or|;)?[\s,]*)+)(?::|—|–|\s-)\s`: the white space between two spans can be split
-#: between its two `[\s,]*` in as many ways as it is long, so an item of many spans with no head (no colon after them)
-#: takes time exponential in their number. Five of Tau Ceti's module docstrings at f98bd9c3c208 have such an item
-#: (13 to 28 spans), and the site's build, which reads every module's docstring (`docs.module_docs`), ran 57 minutes
-#: on 2026-12-08 until its job's limit stopped it (Pages run 48143896206), where it had taken 10. The same pattern with
-#: one separator class, which a span's backquote ends, matches the same heads in linear time: on all 323,082 items of
-#: Tau Ceti's module docstrings that the original finishes, it gives the same names. To go once evidence-core's own
-#: is linear.
-docs_mod.ITEM_HEAD = re.compile(r"^((?:`[^`]+`(?:[\s,;]|and\b|or\b)*)+)(?::|—|–|\s-)\s")
-
 NODE_SHARD = 2048
 NAME_SHARDS = 64
 STANDARD_SHARDS = 256
@@ -50,6 +40,20 @@ CAP = 60
 TEXT_CAP = 4000
 #: People only, and people with AI agents; every other switch at evidence-core's default.
 POLICIES = (Policy(agents=False), Policy(agents=True))
+#: What the site does with a carry through a structure's bridge (relation `up-to`, evidence-core 0.22: a structure
+#: Mathlib rewrote has the same data as its old version and equivalent `Prop` fields, which is weaker than an
+#: equation), `carries.up_to` in data/settings.json: `skip`, the carrier does not write them (scripts/carries.py) and
+#: the site counts none; `show`, they are written and each review they would carry says so, but stays stale
+#: underneath and does not count; `count`, they count as `defeq` and `eq` carries do (evidence-core's default). The
+#: owner's decision; `skip` until it is taken.
+UP_TO = ("skip", "show", "count")
+
+
+def up_to_mode(settings: dict) -> str:
+    mode = (settings.get("carries") or {}).get("up_to", "skip")
+    if mode not in UP_TO:
+        raise ValueError(f"data/settings.json: carries.up_to is {mode!r}, not one of {', '.join(UP_TO)}")
+    return mode
 #: The page's state codes: the index in this tuple.
 STATES = ("unreviewed", "covered", "uncounted", "stale", "problem", "disputed")
 KIND_CODE = {"theorem": "t", "definition": "d", "structure": "s", "class": "c", "inductive": "n",
@@ -175,6 +179,8 @@ class Inputs:
     #: what each example's statement refers to, as Lean recorded it, when the dataset has it
     #: (`example_references.load`): (path, first line of the statement) → (its last line, the constants)
     example_refs: dict | None = None
+    #: the carries through a structure's bridge (`up-to`) left out of `ev`, unless `carries.up_to` is `count`
+    up_to: list = field(default_factory=list)
 
 
 class HasherMismatch(ValueError):
@@ -211,10 +217,17 @@ def load(dataset: Path, store: Path, imports: Path | None, source: Path | None, 
         records, sources, read = imp.records, imp.sources, imp.read
     else:
         records, sources, read = st.records, {}, []
+    # A carry through a structure's bridge counts only when the settings say so (`UP_TO`): otherwise evidence-core
+    # does not see it, and the review it carries keeps the status of its own key (or of an earlier carry's).
+    held = [] if up_to_mode(settings) == "count" else \
+        [r for r in records if r.get("kind") == "carry" and r.get("relation") == "up-to"]
+    if held:
+        out = {r["id"] for r in held}
+        records = [r for r in records if r.get("id") not in out]
     ev = Evidence.resolve(records, ds, sources=sources)
     return Inputs(ds=ds, ev=ev, store=st, imports=read, sources=OneSource(source), settings=settings,
                   commit_date=commit_date(source, ds.commit), roadmaps=roadmaps, suggestions=suggestions,
-                  example_refs=(example_references.load(dataset, ds.commit) or (None,))[0])
+                  example_refs=(example_references.load(dataset, ds.commit) or (None,))[0], up_to=held)
 
 
 class OneSource(Sources):
@@ -253,6 +266,8 @@ class Site:
     def __init__(self, inp: Inputs, cap: int = CAP):
         self.inp, self.ds, self.ev, self.cap = inp, inp.ds, inp.ev, cap
         ds = self.ds
+        #: each record's latest carry through a structure's bridge that the site does not count (`UP_TO`)
+        self.up_to = latest_carries(inp.up_to)
         self.g = Graphs(ds)
         self.rev = self.g.reverse()
         self.docstrings = {name: rows[0].get("text", "") for name, rows in ds.facet("docstring").items()}
@@ -646,6 +661,11 @@ class Site:
         its replies, or a no it hangs from would be taken for answered."""
         v = views.record_view(self.ev, r, s, name)
         v["replies"] = [c["id"] for c in self.ev.replies.get(r["id"], []) if standard.kind_of(c) != "version"]
+        # A carry through a structure's bridge that the site does not count (`UP_TO`), which would make the record
+        # current: said, as `upTo`, on a record that is not current otherwise.
+        held = self.up_to.get(r["id"])
+        if held is not None and not s.applies and classify(held["subject"], self.ds).state == CURRENT:
+            v["upTo"] = {"relation": "up-to", "via": held.get("via"), "at": held.get("at", ""), "counted": False}
         # The pull request that addresses a no or a suggestion (scripts/pr_links.py): named by a status that settled
         # it, or by a reply that links it while it is open.
         for sv, x in zip(v["statuses"], self.ev.statuses.get(r["id"], [])):
