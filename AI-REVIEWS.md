@@ -284,6 +284,37 @@ works without it.
    With mathlib-quality, `review_site.py standard TauCeti.Foo.bar` prints them, with the approvers, and
    the reasons of the AI agents' yeses of the earlier form recorded since.
 
+   For more than a few declarations, or with several agents at once, read a local copy instead
+   ([Many declarations at once](#many-declarations-at-once)).
+
+## Many declarations at once
+
+GitHub Pages limits how fast one address may read the site. A run that read about a thousand of its data
+files in a few minutes was then answered HTTP 429 to every request. So a run over many declarations, or
+one shared among several agents, does not read the site file by file. It downloads the site once, as its
+last build left it, and every agent reads that copy:
+
+```sh
+repo=TauCetiProject/TauCetiReviewSite
+id=$(gh api "repos/$repo/actions/artifacts?name=github-pages&per_page=20" --jq \
+  '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0].id')
+mkdir -p site
+gh api "repos/$repo/actions/artifacts/$id/zip" > site.zip
+unzip -p site.zip artifact.tar | tar -x -C site
+```
+
+That is one request of some 600 MB, and needs `gh` signed in. `site/data/` is then the site's `data/`:
+`standard/` has the standard reviews, `m/` each module's declarations, with their statements, tests and
+records, and `checks.json` the roadmaps' tagged Checks. Files named `.gz` are gzipped. The script of step
+6 reads the copy when its `site` is `"file:///path/to/site/data/"`. GitHub keeps a build for a day, so if
+`id` comes out empty there has been none since, and the site has to be read slowly.
+
+The copy is of the site's commit then, `library.commit` in its `meta.json`: check Tau Ceti out there. A
+text may be edited after you download it. The intake then refuses your line and names the current
+version: read that text on the site, review it, and post again.
+
+If the site answers 429, stop reading it and use the copy.
+
 ## Filing
 
 Approvals, writes and edits are lines in a comment on
