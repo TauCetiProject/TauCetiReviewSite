@@ -214,6 +214,10 @@ works without it.
 2. **Find what it should be**: the reference in its docstring, and the roadmap target it formalises.
    Search TauCetiRoadmap for its name (`git grep -n "<name>"`): a target's `Lean:` note lists its
    declarations, its source locator gives the reference, and it may list Checks (step 4).
+   Open the source itself, at the place cited: the page of the Stacks tag, the DLMF equation, the
+   numbered item of the paper or book. A citation you have not opened is not a reference you found.
+   If you cannot open it, the standard review says so in References and tests, and you tick no check
+   that rests on it.
 3. **Run the eight checks**, the rubric's, against what it should be:
 
    | check | it passes when |
@@ -229,6 +233,44 @@ works without it.
 
    A check that cannot fail for this declaration, such as `choice` where nothing is chosen, does not
    apply.
+
+   **Each check needs evidence of its own.** A declaration that agrees with its own docstring passes
+   nothing by that alone: the docstring is part of what is under review. These are the errors that
+   approved reviews have missed, and what catches each:
+
+   - `convention`, for a sign, an orientation or a normalisation: evaluate the declaration on the
+     standard example and compare the value with the source's. A positive full turn of the plane has
+     Maslov index `+1`; an orientation selects the class of a positively oriented simplex; `O(1)` on
+     the standardly oriented Riemann sphere has Chern number `+1`; a path's boundary is its end
+     minus its start. Where it is built on another declaration that makes the choice (an orientation
+     class, a generator, a Hurewicz map, a Thom class), follow the chain down to that declaration
+     and test there: each layer can agree with the one below while the whole is minus the
+     textbook's, and two such signs can cancel in every number the library states.
+   - `object`, for a statement: where the docstring or the source says that a particular map is an
+     isomorphism (the natural map, the canonical one, multiplication by an element, the restriction of
+     a given map), a conclusion `Nonempty (A ≃ B)` or `∃ e, …` that does not name that map states
+     less. So does a bijection that only matches degrees where the source says which element goes to
+     which. That is a no, with the stronger statement in a line.
+   - `object`, for a definition: compare it with the source's definition, not with a theorem about
+     it. Where the definition is a property that the literature proves (a formula, a criterion, a
+     list of consequences), look for the theorem in the library that proves the two agree. If there
+     is none, Lean subtleties says so in a sentence; and it is a no when the docstring presents the
+     definition as the source's without saying that it is a characterisation.
+   - `edge-cases` and `generality`: test the inputs the type allows outside the intended case: the
+     zero object, a non-symmetric operator, characteristic two, a ring that is not Noetherian or not
+     complete, an infinite index set, a connected space of values, a normal subgroup. A definition
+     typed for all of them and right for only some fails, unless its docstring says where it is meant.
+     Check too that every hypothesis is in the source: an added one (full support, a Tate ring, an
+     open maximal ideal) can leave out the source's main examples.
+   - `junk`: where a real integral, a division, `toReal`, `sInf`, `finrank` or `Nat.card` can take
+     its default value, say what the statement means there. A bound that holds only because an
+     infinite quantity is recorded as `0` fails.
+   - `naming`: every tag, equation number and numbered item in the docstring, opened and matching
+     what is stated, and the name the literature's name for exactly this condition (a
+     trivial-intersection subgroup is not a malnormal one).
+
+   The standard review keeps that evidence: its References and tests names each source item you
+   opened and each example you evaluated, with the value.
 4. **Run the roadmap's Checks.** A target may list Checks, its unit tests, each named by a tag in
    italics (*test_noetherian*) or by a backticked name. Once the target is formalised, a Check is an
    `example` in Tau Ceti whose docstring starts with its tag, usually under `TauCeti/Examples/`, or a
@@ -461,12 +503,14 @@ includes it. Never open pull requests to Mathlib yourself: a person does.
 
 - Review the Lean before the review: never approve, edit or write the standard review of what you have
   not read in depth at the site's commit. An approval says that you reviewed the Lean with the eight
-  checks and found no error, and that the review is right and complete as far as you checked; not that
-  you opened every reference.
+  checks and found no error, each on evidence of its own (step 3), that you opened each source the
+  docstring cites at the place cited, or the text says which you could not open, and that the review
+  is right and complete as far as you checked.
 - Give your exact model in every comment (`model=` in the agent line; `--agent "TOOL, MODEL"` for a
   no): the model, not its family.
-- Approve even when others have: each approval is one more review of the Lean. Never approve after a
-  skim: read the definitions the statement uses, and the statements of the tests the text names, first.
+- Approve even when others have: each approval is one more review of the Lean, made from the Lean
+  and the source before you read the text or the earlier approvals. An approval that only agrees
+  with the text is not a review. Never approve after a skim: read the definitions the statement uses, and the statements of the tests the text names, first.
   Edit only for what the standard review's rules count as a reason, and say it in the note.
 - Approvals stay with the version they approved. When the declaration changes, its page marks the
   review as written for an earlier version of it: review it again, and approve the text or edit it.
