@@ -27,5 +27,9 @@ for where in /mnt /; do
   n=$((n + 1)); echo "swap: ${size}G on $where ($fs)"
 done
 [ "$n" -gt 0 ] || echo "::warning::no room for swap on either disk: none added"
-sudo sysctl -q -w vm.max_map_count=262144 || true
+# Lean maps every olean it imports, and a part imports over 11,000 modules (three files each under the module
+# system). At 262144 mappings, part 3 of the Follow run of 2026-12-26 15:17 (11,364 modules) died on import with
+# `INTERNAL PANIC: out of memory` although it had 16 GB of swap free: past the limit mmap fails, and so does malloc.
+sudo sysctl -q -w vm.max_map_count=2097152 || true
+sysctl vm.max_map_count
 free -h | sed -n 1,3p; df -h / /mnt 2>/dev/null | tail -n +2
