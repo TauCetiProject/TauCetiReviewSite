@@ -12,7 +12,8 @@ name: Dataset
 #
 #   plan ─► cache ─► part (0..11, a runner each) ─► merge ─► Publish (or, in a dry run, an artifact)
 #      │              └─ failed ─► missing ─► again (the missing parts, once more) ─┘
-#      └──► roadmaps (the credit of every line, while the parts are extracted) ─────┘
+#      ├──► roadmaps (the credit of every line, while the parts are extracted) ─────┘
+#      └─ with vars.DATASET_RUNNER ─► server ─► publish; and the way above only should `server` fail
 #
 # `plan` decides, once, the commit, whether its dataset is owed, whether this is a dry run, and the extractor
 # release; `cache` fetches Tau Ceti's Lake cache once, for every part; each `part` builds Tau Ceti from the caches
@@ -22,6 +23,14 @@ name: Dataset
 # them; otherwise it fails and writes nothing: nothing is published unless every part is there. A part that failed
 # (a runner lost, Tau Ceti's cache refused) is extracted again once, on a new runner (`missing`, `again`); a run
 # that still fails publishes nothing, and Follow extracts the dataset again while it is owed (scripts/pin.py).
+#
+# On a server of ours instead (since 2026-12-29), when the repository variable DATASET_RUNNER names the label of a self-hosted
+# runner, and only for a run of main: the job `server` does it all on that one machine, from one build, with memory
+# for the parts and the merge that GitHub's runners must swap for (scripts/dataset_server.sh). It holds a token that can
+# only read; what it made is checked against the docs and published by the job `publish`, on GitHub's runner. Should
+# it fail, the parts run on GitHub's runners as they do without it. Unset, nothing here goes to a server: that is
+# the switch, and the way back. A runner that is off leaves the job waiting (a day, by GitHub's limit): unset the
+# variable and cancel the run.
 on:
   workflow_dispatch:
     inputs:
@@ -73,6 +82,7 @@ jobs:
       exists: ${{ steps.published.outputs.exists }}
       dry_run: ${{ steps.published.outputs.dry_run }}
       extractor: ${{ steps.extractor.outputs.tag }}
+      server: ${{ steps.server.outputs.label }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -124,12 +134,117 @@ jobs:
           echo "trust-extract $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      # The label of our server's runner, or nothing: GitHub's runners. A run off main, which anyone who can push a
+      # branch can start, never goes to the server.
+      - name: Where it is extracted
+        id: server
+        env:
+          LABEL: ${{ vars.DATASET_RUNNER }}
+        run: |
+          if [ -n "$LABEL" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "label=$LABEL" >> "$GITHUB_OUTPUT"; echo "on our server, the runner labelled $LABEL"
+          else
+            echo "label=" >> "$GITHUB_OUTPUT"; echo "on GitHub's runners"
+          fi
+
+  # The whole of it but the check and the publishing on our server (scripts/dataset_server.sh), when the plan names one.
+  # Its failure does not fail the run (continue-on-error): it leaves `done` empty, and the jobs below extract the
+  # dataset on GitHub's runners. The server is given nothing it could publish with: a token that reads this repository.
+  server:
+    needs: plan
+    if: needs.plan.outputs.done != 'true' && needs.plan.outputs.server != ''
+    runs-on: [self-hosted, "${{ needs.plan.outputs.server }}"]
+    timeout-minutes: 240
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      done: ${{ steps.done.outputs.done }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      EXTRACTOR_TAG: ${{ needs.plan.outputs.extractor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: The dataset
+        run: OUT="$RUNNER_TEMP/out" bash scripts/dataset_server.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dataset-from-server
+          path: ${{ runner.temp }}/out/dataset.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0  # it is compressed already
+          overwrite: true
+      - id: done
+        run: echo "done=true" >> "$GITHUB_OUTPUT"
+      # The build and the caches are 130 GB or so, on a disk that outlives the job.
+      - name: Room on the server
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:?}"/{TauCeti,dataset,parts,extractor,out} "${RUNNER_TEMP:?}"/work-*
+
+  # What `server` made, checked and published as `merge` does with its own, on GitHub's runner: the check does not
+  # take the server's word, and no job on the server can write here.
+  publish:
+    needs: [plan, server]
+    if: ${{ !cancelled() && needs.server.outputs.done == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      EXISTS: ${{ needs.plan.outputs.exists }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      EXTRACTOR_TAG: ${{ needs.plan.outputs.extractor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Swap for the check
+        run: bash scripts/swap.sh 30
+      - uses: actions/download-artifact@v4
+        with:
+          name: dataset-from-server
+          path: ${{ runner.temp }}
+      - name: The dataset, and Tau Ceti at the commit
+        run: |
+          mkdir "$RUNNER_TEMP/dataset" && tar -xzf "$RUNNER_TEMP/dataset.tar.gz" -C "$RUNNER_TEMP/dataset"
+          python3 - "$RUNNER_TEMP/dataset/meta.json" <<'PY'
+          import json, os, sys
+          library = json.load(open(sys.argv[1]))["library"]
+          if (library["commit"], library["dirty"]) != (os.environ["COMMIT"], False):
+              sys.exit(f"::error::the server's dataset is of {library['commit']}, dirty: {library['dirty']}")
+          PY
+          git clone -q https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
+          git -C "$RUNNER_TEMP/TauCeti" checkout -q "$COMMIT"
+      - name: The signatures say what the docs say
+        run: bash scripts/publish_dataset.sh check "$RUNNER_TEMP/dataset" "$RUNNER_TEMP/TauCeti" "$RUNNER_TEMP/signatures.md"
+      - name: Publish
+        if: needs.plan.outputs.dry_run != 'true'
+        run: bash scripts/publish_dataset.sh release "$RUNNER_TEMP/dataset.tar.gz" "$RUNNER_TEMP/signatures.md"
+      - name: The dataset, as an artifact of the run (a dry run)
+        if: needs.plan.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.tag }}-dry-run
+          path: |
+            ${{ runner.temp }}/dataset
+            ${{ runner.temp }}/signatures.md
+          retention-days: 3
+
   # Each line of the library credited to a roadmap (scripts/roadmaps.py --write-lines): git's blame of 100,000 files and
   # the labels of 72,000 PRs, which want the commit and no dataset, and so run while the parts are extracted instead of
   # after them (41 minutes of the merge, in run 52496244021). It cannot stop a dataset: without it, the merge does it all.
   roadmaps:
-    needs: plan
-    if: needs.plan.outputs.done != 'true'
+    needs: [plan, server]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' && needs.server.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     continue-on-error: true
@@ -162,8 +277,8 @@ jobs:
   # a row). A part still asks the cache which artifacts the commit has, and fetches itself what it was not given:
   # all of it, should this job fail.
   cache:
-    needs: plan
-    if: needs.plan.outputs.done != 'true'
+    needs: [plan, server]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' && needs.server.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -206,8 +321,8 @@ jobs:
   # has every part is `missing`'s to say, and a run whose part was extracted again publishes and succeeds, which
   # follow.yml's later jobs (named, prune, carries, site) wait for.
   part:
-    needs: [plan, cache]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' }}
+    needs: [plan, server, cache]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' && needs.server.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     continue-on-error: true
@@ -234,8 +349,8 @@ jobs:
   # missing is not chance (a runner lost, a cache refused) but something every part meets: no part is tried again,
   # and the run fails.
   missing:
-    needs: [plan, part]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' }}
+    needs: [plan, server, part]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true' && needs.server.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -389,26 +504,10 @@ jobs:
       # have keeps the extractor's signature. Too many pages that do not come, and nothing is published.
       - name: The statements as the docs show them
         run: python3 scripts/docs_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"
-      # The safeguard set up on 2026-10-25, after a dataset printed existentials without their binders'
-      # types: a dataset whose signatures differ from the docs (or print a binder without its type) is not
-      # published, an issue says which, and the site stays on the last dataset that passed. A statement
-      # taken from the docs is compared with its page too, which catches a misreading. A dry run opens no
-      # issue: the report is in the run's summary.
+      # The safeguard set up on 2026-10-25 (scripts/publish_dataset.sh says why): a dataset whose signatures differ
+      # from the docs is not published, and an issue says which.
       - name: The signatures say what the docs say
-        run: |
-          if python3 scripts/check_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" \
-              --report "$RUNNER_TEMP/signatures.md"; then
-            exit 0
-          fi
-          if [ "$DRY_RUN" = "true" ]; then
-            cat "$RUNNER_TEMP/signatures.md" >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::the dataset's signatures differ from the docs (a dry run: no issue opened)"
-            exit 1
-          fi
-          gh issue create -R "$GITHUB_REPOSITORY" --title "Dataset ${COMMIT:0:12}: its signatures differ from the docs" \
-            --body-file "$RUNNER_TEMP/signatures.md" || true
-          echo "::error::the dataset's signatures differ from the docs: not published"
-          exit 1
+        run: bash scripts/publish_dataset.sh check "$RUNNER_TEMP/dataset" "$RUNNER_TEMP/TauCeti" "$RUNNER_TEMP/signatures.md"
       # Each declaration's roadmap, which the Reviewed page filters by (asked for on 2026-10-29): of the PRs that
       # last changed its lines, by their roadmap labels, from the lines the job `roadmaps` credited; without those the
       # script credits them here. Without roadmaps the dataset is published all the same.
@@ -446,22 +545,8 @@ jobs:
       - name: Publish
         if: needs.plan.outputs.dry_run != 'true'
         run: |
-          # published meanwhile, by another run of this commit's (the plan saw no release): that one stands
-          if [ "$EXISTS" != "true" ] && gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::notice::$TAG was published while this run extracted it: left as it is"
-            exit 0
-          fi
-          tar -czf "$RUNNER_TEMP/dataset.tar.gz" -C "$RUNNER_TEMP/dataset" .
-          repo=$(python3 -c "import json; print(json.load(open('data/settings.json'))['extractor']['repo'])")
-          checked=$(head -2 "$RUNNER_TEMP/signatures.md" | tr '\n' ' ')
-          notes="The dataset (S2) of TauCetiProject/TauCeti at $COMMIT, by trust-extract $EXTRACTOR_TAG ($repo). $checked"
-          if [ "$EXISTS" = "true" ]; then
-            gh release upload "$TAG" "$RUNNER_TEMP/dataset.tar.gz" -R "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
-          else
-            gh release create "$TAG" "$RUNNER_TEMP/dataset.tar.gz" -R "$GITHUB_REPOSITORY" --latest=false \
-              --title "Dataset for Tau Ceti $COMMIT" --notes "$notes"
-          fi
+          bash scripts/pack_dataset.sh "$RUNNER_TEMP/dataset" "$RUNNER_TEMP/dataset.tar.gz"
+          bash scripts/publish_dataset.sh release "$RUNNER_TEMP/dataset.tar.gz" "$RUNNER_TEMP/signatures.md"
       - name: The dataset, as an artifact of the run (a dry run)
         if: needs.plan.outputs.dry_run == 'true'
         uses: actions/upload-artifact@v4
