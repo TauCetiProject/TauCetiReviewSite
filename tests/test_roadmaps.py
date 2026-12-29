@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -142,6 +144,42 @@ class RunTests(unittest.TestCase):
         roadmaps.run(d, self.repo, {"library": {"repo": "test/lib"}}, labels=lambda repo: self.labels, jobs=1)
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
         self.assertEqual([f["name"] for f in meta["facets"]], ["source", "roadmap"])
+
+    def test_from_the_lines_written_beforehand_the_same_facet(self):
+        settings = {"library": {"repo": "test/lib"}}
+        whole, d = self.dataset("whole"), self.dataset("from-lines")
+        self.assertTrue(roadmaps.run(whole, self.repo, settings, labels=lambda repo: self.labels, jobs=2)["written"])
+        lines = self.tmp / "lines.jsonl"
+        self.assertEqual(roadmaps.write_lines(lines, self.repo, self.head, "Lib", self.labels, 2), 1)
+        self.assertEqual(json.loads(lines.read_text(encoding="utf-8").splitlines()[0])["commit"], self.head)
+
+        def labels(repo):
+            raise roadmaps.LabelsUnread("not asked again")
+        out = roadmaps.run(d, self.repo, settings, labels=labels, jobs=2, lines=lines)
+        self.assertEqual((out["written"], out["prs"], out["unblamed"]), (True, 4, ["Lib/Gone.lean"]))
+        self.assertEqual(self.facet(d), self.facet(whole))
+        # A file the lines lack is blamed there and then.
+        head = lines.read_text(encoding="utf-8").splitlines()[0]
+        lines.write_text(head + "\n", encoding="utf-8")
+        d = self.dataset("from-no-files")
+        roadmaps.run(d, self.repo, settings, labels=labels, jobs=2, lines=lines)
+        self.assertEqual(self.facet(d), self.facet(whole))
+
+    def test_lines_of_another_commit_broken_or_missing_are_set_aside(self):
+        settings = {"library": {"repo": "test/lib"}}
+        lines = self.tmp / "other-lines.jsonl"
+        for k, text in enumerate([json.dumps({"spec": roadmaps.LINES, "commit": "0" * 40, "prs": 1, "credits": []}) + "\n",
+                                  json.dumps({"spec": roadmaps.LINES, "commit": self.head, "prs": 1, "credits": []}) + '\n{"path"',
+                                  "", None]):
+            if text is None:
+                lines.unlink()
+            else:
+                lines.write_text(text, encoding="utf-8")
+            d = self.dataset(f"set-aside-{k}")
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                out = roadmaps.run(d, self.repo, settings, labels=lambda repo: self.labels, jobs=2, lines=lines)
+            self.assertEqual((out["written"], out["rows"]), (True, 3))
+            self.assertIn("::warning::", said.getvalue())
 
     def test_labels_that_do_not_come_write_nothing(self):
         d = self.dataset("unread")

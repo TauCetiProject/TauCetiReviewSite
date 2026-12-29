@@ -22,15 +22,20 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import http.client
 import json
+import multiprocessing
 import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from itertools import repeat
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -149,11 +154,35 @@ class Headers(HTMLParser):
             self.parts.append(data)
 
 
+#: Each thread's connections to the docs' hosts, kept open from one page to the next.
+KEPT = threading.local()
+
+
+def get(url: str) -> bytes:
+    """A page over the connection kept to its host: opening one for each page takes four times as long as the page, and
+    there are 100,000 of them. Whatever does not go well there, and any answer but the page itself, is asked again as
+    `urlopen` does, whose answer or error stands."""
+    at = urllib.parse.urlsplit(url)
+    if at.scheme == "https" and not urllib.request.getproxies():
+        hosts = KEPT.__dict__.setdefault("hosts", {})
+        c = hosts.setdefault(at.netloc, http.client.HTTPSConnection(at.netloc, timeout=90))
+        try:
+            c.request("GET", at.path + (f"?{at.query}" if at.query else ""), headers={"User-Agent": "tauceti-review"})
+            r = c.getresponse()
+            body = r.read()
+            if r.status == 200:
+                return body
+        except (OSError, http.client.HTTPException):
+            c.close()
+            del hosts[at.netloc]
+    with urllib.request.urlopen(url, timeout=90) as r:
+        return r.read()
+
+
 def page(url: str, tries: int = 4) -> str:
     for i in range(tries):
         try:
-            with urllib.request.urlopen(url, timeout=90) as r:
-                return r.read().decode("utf-8")
+            return get(url).decode("utf-8")
         except Exception:  # noqa: BLE001 -- a page that will not come is a failure below
             if i == tries - 1:
                 raise
@@ -168,8 +197,17 @@ def headers_of(docs: str, module: str) -> Headers:
         h.feed(page(f"{docs}/{module.replace('.', '/')}.html"))
     except urllib.error.HTTPError as e:
         if e.code != 404:
-            raise
+            raise OSError(f"{e} ({e.url})") from None  # an HTTPError does not cross from one process to another
     return h
+
+
+def page_pool(jobs: int, in_processes: bool) -> cf.Executor:
+    """What reads the docs' pages, ``jobs`` at once: in processes, as parsing them is hours of one core and Python parses
+    on one core however many threads it has. Each is started afresh, not forked from one that holds the dataset. In
+    threads for a reader of this process's own (a test's)."""
+    if in_processes:
+        return cf.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"))
+    return cf.ThreadPoolExecutor(jobs)
 
 
 def changed(source: Path | None, repo: str, old: str, new: str) -> set[str] | None:
@@ -233,16 +271,17 @@ def check(dataset: Path, settings: dict, store: Path, voyager: Path, source: Pat
     meta = json.loads((dataset / "meta.json").read_text(encoding="utf-8"))
     commit, repo = meta["library"]["commit"], settings["library"]["repo"]
     named = {r["decl"] for r in rows(voyager)} if voyager.exists() else set()
-    first = sorted((named | recorded(store)) & decls.keys() & sigs.keys())
-    pool = sorted(n for n in decls.keys() & sigs.keys() if n not in set(first))
+    asked = (named | recorded(store)) & decls.keys() & sigs.keys()
+    first = sorted(asked)
+    pool = sorted((decls.keys() & sigs.keys()) - asked)
     rnd = random.Random(commit)
     picked = set(rnd.sample(pool, min(sample, len(pool))))
     binding = sorted(n for n in pool if n not in picked and BINDS.search(sigs[n]))
     picked |= set(rnd.sample(binding, min(sample, len(binding))))
     chosen = first + sorted(picked)
     modules = sorted({decls[n]["module"] for n in chosen})
-    with cf.ThreadPoolExecutor(jobs) as pool_:
-        pages = dict(zip(modules, pool_.map(lambda m: fetch(settings["library"]["docs"].rstrip("/"), m), modules)))
+    with page_pool(jobs, fetch is headers_of) as pool_:
+        pages = dict(zip(modules, pool_.map(fetch, repeat(settings["library"]["docs"].rstrip("/")), modules)))
     docs_commits = {h.commit for h in pages.values() if h.commit}
     out["docs"] = sorted(docs_commits)
     moved = {c: changed(source, repo, c, commit) for c in docs_commits}
