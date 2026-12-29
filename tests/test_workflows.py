@@ -51,7 +51,7 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/extractor.py tag", runs(wf["jobs"]["plan"]))  # the release, chosen once
         self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', self.part_runs())  # and installed by its tag
         self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', runs(wf["jobs"]["merge"]))
-        for arg in ("--parts 8", "--no-statements", "--no-upstream-docs"):
+        for arg in ("--parts 12", "--no-statements", "--no-upstream-docs"):
             self.assertIn(arg, wf["env"]["EXTRACT"])
         # The signature, as the docs show it (section variables included), is what a declaration's page shows.
         self.assertNotIn("--no-signatures", wf["env"]["EXTRACT"])
@@ -81,7 +81,7 @@ class DatasetWorkflowTests(unittest.TestCase):
             self.assertEqual((action["uses"], action["with"]), ("./.github/actions/extract-part",
                                                                  {"part": "${{ matrix.part }}"}))
         self.assertEqual(jobs["again"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.missing.outputs.parts) }}")
-        self.assertEqual(jobs["merge"]["needs"], ["plan", "part", "missing", "again"])
+        self.assertEqual(jobs["merge"]["needs"], ["plan", "part", "missing", "again", "roadmaps"])
         # a part under lake env, the merge without it (it imports nothing); both kept below the runner's memory
         self.assertIn('$timed bash "$GITHUB_WORKSPACE/scripts/guard.sh" -- \\\n  lake env "$EXTRACTOR_BIN" extract $EXTRACT',
                       self.part_runs())
@@ -122,12 +122,18 @@ class DatasetWorkflowTests(unittest.TestCase):
         step = text[at("scripts/roadmaps.py")]
         self.assertIn('python3 scripts/roadmaps.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"', step)
         self.assertLess(at("scripts/check_signatures.py"), at("scripts/roadmaps.py"))
+        # From the lines credited while the parts were extracted, and without them all the same.
+        credited = load("dataset.yml")["jobs"]["roadmaps"]
+        self.assertIn('scripts/roadmaps.py --write-lines "$RUNNER_TEMP/roadmap-lines.jsonl"', runs(credited))
+        self.assertTrue(credited["continue-on-error"])
+        self.assertIn('--lines "$RUNNER_TEMP/roadmap-lines/roadmap-lines.jsonl"', step)
+        self.assertTrue(next(s for s in steps(job) if (s.get("with") or {}).get("name") == "roadmap-lines")["continue-on-error"])
         self.assertLess(at("scripts/roadmaps.py"), names.index("Publish"))
         self.assertIn("|| echo \"::warning::", step)  # without its roadmaps, a dataset is published all the same
         # git blame reads the library's history: a whole clone, not a blobless or a shallow one.
-        clone = text[at("git clone")]
-        self.assertNotIn("--filter", clone)
-        self.assertNotIn("--depth", clone)
+        for clone in (text[at("git clone")], runs(credited)):
+            self.assertNotIn("--filter", clone)
+            self.assertNotIn("--depth", clone)
 
     def test_the_examples_references_come_from_part_0s_build(self):
         step = next(s for s in self.part_action()["runs"]["steps"] if "scripts/example_references.py" in s.get("run", ""))

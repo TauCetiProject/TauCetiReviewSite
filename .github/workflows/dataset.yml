@@ -10,8 +10,9 @@ name: Dataset
 # in every run from 2026-12-11 on, and the next two runs (Follow 49269305441 and 49345718352) lost their runner with
 # no log, while the job took up to 337 of its 350 minutes. Now:
 #
-#   plan ─► cache ─► part (0..7, a runner each) ─► merge ─► Publish (or, in a dry run, an artifact)
-#                     └─ failed ─► missing ─► again (the missing parts, once more) ─┘
+#   plan ─► cache ─► part (0..11, a runner each) ─► merge ─► Publish (or, in a dry run, an artifact)
+#      │              └─ failed ─► missing ─► again (the missing parts, once more) ─┘
+#      └──► roadmaps (the credit of every line, while the parts are extracted) ─────┘
 #
 # `plan` decides, once, the commit, whether its dataset is owed, whether this is a dry run, and the extractor
 # release; `cache` fetches Tau Ceti's Lake cache once, for every part; each `part` builds Tau Ceti from the caches
@@ -54,7 +55,12 @@ concurrency:
 env:
   # How the library is cut and extracted: the same for every part and for the merge, which merges only parts cut and
   # extracted as it would have done it itself. The matrix of `part` has one entry for each of the --parts.
-  EXTRACT: --root TauCeti --repo TauCetiProject/TauCeti --parts 8 --no-statements --no-upstream-docs
+  # Twelve since 2026-12-29, eight before: the extractor cuts the modules, sorted by name, into parts of as many modules
+  # each, whatever they cost, and the slowest part, which the merge waits for, was the fifth in most runs (95 minutes of extraction
+  # where the fastest took 33). Cut in two on one machine, that part's halves took 52% and 41% of its time, and of their
+  # 175,378 declarations 35 changed, in the content hash alone, as the extractor says a cut can (its README; nothing here
+  # reads that hash). More parts take more of the 20 runners the organisation has at once.
+  EXTRACT: --root TauCeti --repo TauCetiProject/TauCeti --parts 12 --no-statements --no-upstream-docs
 
 jobs:
   plan:
@@ -118,6 +124,38 @@ jobs:
           echo "trust-extract $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+  # Each line of the library credited to a roadmap (scripts/roadmaps.py --write-lines): git's blame of 100,000 files and
+  # the labels of 72,000 PRs, which want the commit and no dataset, and so run while the parts are extracted instead of
+  # after them (41 minutes of the merge, in run 52496244021). It cannot stop a dataset: without it, the merge does it all.
+  roadmaps:
+    needs: plan
+    if: needs.plan.outputs.done != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # With its whole history, which it blames: not a blobless or a shallow clone.
+      - run: |
+          git clone -q --no-checkout https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
+          python3 scripts/roadmaps.py --write-lines "$RUNNER_TEMP/roadmap-lines.jsonl" --commit "$COMMIT" --root TauCeti \
+            --source "$RUNNER_TEMP/TauCeti"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roadmap-lines
+          path: ${{ runner.temp }}/roadmap-lines.jsonl
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
   # Tau Ceti's Lake cache (69,579 archives for 844a816956a4), fetched once and handed to every part as an artifact:
   # cache.taucetiproject.org's front (Cloudflare) answers a burst of fetches from many runners with its challenge,
   # HTTP 403 "Just a moment..." (a part of TauCetiBridges' Build of 2026-12-14 met it for 17 minutes, five times in
@@ -160,7 +198,7 @@ jobs:
           compression-level: 0  # Lake's archives are compressed already
           overwrite: true
 
-  # One of the eight parts, on a runner of its own (.github/actions/extract-part). Each runner lists the modules that
+  # One of the twelve parts, on a runner of its own (.github/actions/extract-part). Each runner lists the modules that
   # do not build itself, as it fetches the caches anyway for the build. At one commit the caches give each runner the
   # same list; should they not, the merge, which cuts by part 0's list, fails wherever that list cut a part otherwise
   # (where it did not, the part is the same). Without fail-fast: the other parts go on, and a part that failed is
@@ -176,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
       GH_TOKEN: ${{ github.token }}
       COMMIT: ${{ needs.plan.outputs.commit }}
@@ -254,7 +292,7 @@ jobs:
   # never the build: no caches, only Lean's toolchain, and so the runner's disk has room for the swap the merge needs,
   # holding every part.
   merge:
-    needs: [plan, part, missing, again]
+    needs: [plan, part, missing, again, roadmaps]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.done != 'true'
       && needs.missing.result == 'success' && (needs.missing.outputs.parts == '[]' || needs.again.result == 'success') }}
@@ -372,10 +410,18 @@ jobs:
           echo "::error::the dataset's signatures differ from the docs: not published"
           exit 1
       # Each declaration's roadmap, which the Reviewed page filters by (asked for on 2026-10-29): of the PRs that
-      # last changed its lines, by their roadmap labels. Without it the dataset is published all the same.
+      # last changed its lines, by their roadmap labels, from the lines the job `roadmaps` credited; without those the
+      # script credits them here. Without roadmaps the dataset is published all the same.
+      - name: The lines' roadmaps, from the job roadmaps
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: roadmap-lines
+          path: ${{ runner.temp }}/roadmap-lines
       - name: Each declaration's roadmap
         run: |
           python3 scripts/roadmaps.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti" \
+            --lines "$RUNNER_TEMP/roadmap-lines/roadmap-lines.jsonl" \
             || echo "::warning::this dataset has no roadmaps: scripts/roadmaps.py failed"
       # What each `example`'s statement refers to, as Lean resolved it (2026-12-09): the site lists the library's
       # examples under the declarations they test, and from the text alone it finds 92.5% of those. Lean wrote them
