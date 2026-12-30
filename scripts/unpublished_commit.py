@@ -8,29 +8,32 @@ Here a form whose commit has no dataset is read at the first published dataset o
 (`Reader`), and its reply says so. What the declaration meant at the commit itself is in no dataset, so the datasets on
 either side of it are compared, by the meaning hash:
 
-- the same in both: the record is made at the later one, whatever the form;
+- the same in both (of a test, the declaration that tests it too): the record is made at the later one, whatever the form;
 - not the same, or not to be compared: a no, a suggestion or a proposed test, which stay open until someone settles them,
   is recorded all the same, and the reply says that the declaration may have changed since. It is made at the later
   dataset, or at the earlier when the later no longer has the declaration. Anything else (a yes, a test, a name) says
   something of a statement its author may not have seen, and is refused: the author is asked to look again.
 
 It waits, as before, while no dataset of a later commit is published, or when GitHub does not answer. A commit that is not
-on the library's main will never be in a dataset, and is refused.
+on the library's main will never be in a dataset, and is refused. A form that came to be refused while it waited is told so
+by the sweep that finds it, once (`told`); evidence-store's sweeps say no refusal, which its author would never learn of.
 
 Once the record is made, evidence-store reads the issue's comments in the same run, under its own rules for who may set
-which status: so a `/fixed` or `/withdraw` written meanwhile counts then.
+which status: so a `/fixed` or `/withdraw` written meanwhile counts then. A record made late supersedes only what its
+reviewer said before it (`as_written`), not a yes they gave while it waited.
 
 Of those datasets only the rows wanted are read (`Published.keys`): a whole one is some 9 GB unpacked, and a run can want
 several.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -48,6 +51,13 @@ WAITS = ("The site has no dataset of the library at `{commit}`, and none of a la
          "`/fixed` and `/withdraw` too, are read then.")
 
 
+#: How a reply that refuses a form starts, evidence-store's and ours; and one that says it waits, ours and evidence-store's.
+REFUSES = "Not recorded yet:"
+WAITED = ("The site has no dataset of the library at", "There is no dataset of the library at")
+#: The hidden line that ends a refusal: which text of the issue it answers.
+MARK = re.compile(r"<!-- not-recorded: ([0-9a-f]{12}) -->")
+
+
 class Refused(LookupError):
     """Why the form cannot be recorded, however long it waits."""
 
@@ -62,6 +72,7 @@ class Published:
         self.tags = lru_cache(None)(self._tags)
         self.around = lru_cache(None)(self._around)
         self.unpacked = lru_cache(None)(self._unpacked)
+        self.datasets_depths = lru_cache(None)(lambda: self.depths(list(self.tags())))
 
     def _tags(self) -> dict[str, str]:
         """The release of each dataset, by the commit in its tag."""
@@ -70,13 +81,21 @@ class Published:
         return {t[len(prefix):]: t for t in (r["tagName"] for r in releases)
                 if t.startswith(prefix) and COMMIT.fullmatch(t[len(prefix):])}
 
-    def dates(self, commits: list[str]) -> dict[str, str]:
-        """When each commit was made, of those the library has: in one request."""
+    def depths(self, commits: list[str]) -> dict[str, int]:
+        """How many commits each commit's history has, of those commits the library has: always more than the history of any
+        commit it contains, which the dates of two commits do not promise. GitHub counts about ten a second, and
+        gives a request ten seconds: so a few at a time."""
+        out: dict[str, int] = {}
+        for k in range(0, len(commits), 25):
+            out.update(self._depths(commits[k:k + 25]))
+        return out
+
+    def _depths(self, commits: list[str]) -> dict[str, int]:
         owner, name = self.library.split("/")
-        asked = " ".join(f'c{k}: object(expression: "{c}") {{ ... on Commit {{ committedDate }} }}' for k, c in enumerate(commits))
+        asked = " ".join(f'c{k}: object(expression: "{c}") {{ ... on Commit {{ history {{ totalCount }} }} }}' for k, c in enumerate(commits))
         got = github.gh_json("api", "graphql", "-f", f'query={{ repository(owner: "{owner}", name: "{name}") {{ {asked} }} }}')
         found = got["data"]["repository"]
-        return {c: found[f"c{k}"]["committedDate"] for k, c in enumerate(commits) if found.get(f"c{k}")}
+        return {c: found[f"c{k}"]["history"]["totalCount"] for k, c in enumerate(commits) if found.get(f"c{k}")}
 
     def contains(self, later: str, commit: str) -> bool:
         """Whether `commit` is `later`, or in its history."""
@@ -85,16 +104,16 @@ class Published:
     def _around(self, commit: str) -> tuple[str | None, str | None]:
         """The releases of the nearest datasets on either side of `commit`: of a commit it contains, and of one that
         contains it (it itself, when `commit` is short for one that has a dataset)."""
-        tags = self.tags()
-        dates = self.dates([commit, *tags])
-        if commit not in dates:
+        tags, mine = self.tags(), self.depths([commit])
+        if commit not in mine:
             raise Refused(f"`{commit[:12]}` is not a commit of {self.library}")
         if not self.contains(MAIN, commit):
             raise Refused(f"`{commit[:12]}` is not on the main branch of {self.library}, which the datasets are made of")
-        at = dates.pop(commit)
-        order = sorted(dates, key=lambda c: dates[c])
-        after = next((c for c in order if dates[c] >= at and self.contains(c, commit)), None)
-        before = next((c for c in reversed(order) if c != after and dates[c] <= at and self.contains(commit, c)), None)
+        # By depth, a dataset between this commit and another comes before that other: the first that contains it is nearest.
+        at, depth = mine[commit], self.datasets_depths()
+        order = sorted(depth, key=lambda c: depth[c])
+        after = next((c for c in order if depth[c] >= at and self.contains(c, commit)), None)
+        before = next((c for c in reversed(order) if depth[c] < at and self.contains(commit, c)), None)
         return tags.get(before), tags.get(after)
 
     def _unpacked(self, tag: str) -> Path:
@@ -154,49 +173,62 @@ class Reader:
     waits: str = ""
 
     def __call__(self, commit: str) -> Dataset:
-        try:
+        if not commit:
             return self.ctx.dataset(commit)
+        commit = commit.lower()
+        if not COMMIT.fullmatch(commit):
+            self.refused = f"`{commit[:60]}` is not a commit: give its hash, or leave the field empty for the latest dataset"
+            raise Refused(self.refused)
+        missing: Exception | None = None
+        try:
+            ds = self.ctx.dataset(commit)
+            if ds.commit.startswith(commit):  # it is found by the first 12 digits alone
+                return ds
         except Exception as e:  # as `intake.lookup` takes it: no dataset, or none yet
-            if not commit:
-                raise
             missing = e
         self.waits = commit
         try:
-            ds = self.instead(commit.lower())
+            ds = self.instead(commit, fetched=missing is None)
         except Refused as e:
             self.waits, self.refused = "", str(e)
             raise
         except Exception as e:  # GitHub did not answer: the next run asks again
             raise missing from e
         if ds is None:
-            raise missing
+            raise missing or intake.DatasetMissing(commit)
         self.waits = ""
         return ds
 
-    def instead(self, commit: str) -> Dataset | None:
-        """The dataset to read the form at, or None while there is none."""
-        if not COMMIT.fullmatch(commit):
-            raise Refused(f"`{commit[:60]}` is not a commit: give its hash, or leave the field empty for the latest dataset")
+    def instead(self, commit: str, fetched: bool) -> Dataset | None:
+        """The dataset to read the form at, or None while there is none. `fetched`: there is one with the first 12 digits
+        of `commit`, and it is of another commit."""
         here = published(self.ctx)
-        if commit[:12] in here.tags():
+        if not fetched and commit[:12] in here.tags():
             return None  # it is published, and could not be fetched just now
         before, after = here.around(commit)
         if after is None:
             return None
-        name = intake.clean(self.answers.get("decl"))
-        names = {name, intake.clean(self.answers.get("test"))} - {""}
-        later = here.keys(after, names)
+        name, test = intake.clean(self.answers.get("decl")), intake.clean(self.answers.get("test")) if self.kind == "test" else ""
+        later = here.keys(after, {name, test} - {""})
         if later.commit.startswith(commit):
             return later  # the commit itself, given by fewer digits than its release has
-        earlier = here.keys(before, names) if before else None
-        new, old = later.by_name.get(name), earlier.by_name.get(name) if earlier else None
+        earlier = here.keys(before, {name, test} - {""}) if before else None
+
+        def both(n: str) -> tuple[Decl | None, Decl | None]:
+            return later.by_name.get(n), earlier.by_name.get(n) if earlier else None
+
+        def unchanged(n: str) -> bool:
+            new, old = both(n)
+            return bool(new and old and new.meaning and new.meaning == old.meaning
+                        and later.hasher.get("meaning") == earlier.hasher.get("meaning"))
+        if test and unchanged(name):
+            name = test  # a test is of the two of them: what is said below is of the one that is not the same, if any
+        new, old = both(name)
         if new is None and old is None:
             raise Refused(f"there is no dataset of the library at `{commit[:12]}`, and `{name}` is not a declaration in the "
                           f"nearest ones: {self.at(earlier, 'before it')}{self.at(later, 'after it')}".rstrip(", "))
-        same = bool(new and old and new.meaning and new.meaning == old.meaning
-                    and later.hasher.get("meaning") == earlier.hasher.get("meaning"))
         lead = f"There is no dataset of the library at `{commit[:12]}`, the commit named here, so this "
-        if same:
+        if unchanged(name):
             self.note = (f"{lead}is recorded at the next commit that has one. `{name}` has the same meaning hash in the datasets "
                          "before and after the commit named.")
             return later
@@ -225,3 +257,28 @@ def reader(issue: dict, ctx: Context) -> Reader | None:
     if kind is None or kind == "status" or issue.get("pull_request"):
         return None
     return Reader(ctx, kind, forms.parse(kind, issue.get("body") or "", ctx.store.rubric))
+
+
+def as_written(issue: dict, ctx: Context) -> Context:
+    """The context to make the record of an issue in: without the yeses given since it was opened, of which evidence-store
+    would take the latest for the one that this record supersedes. An issue recorded already is found so."""
+    opened = intake.iso(issue.get("created_at", ""))
+    if not opened or ctx.store.from_origin(f"{ctx.repo}#{issue['number']}"):
+        return ctx
+    return replace(ctx, store=replace(ctx.store, records=[
+        r for r in ctx.store.records
+        if not (r.get("kind") == "review" and r.get("verdict") == "accept" and r.get("at", "") >= opened)]))
+
+
+def mark(issue: dict) -> str:
+    """The hidden line of a refusal of the issue as it is written now."""
+    return f"<!-- not-recorded: {hashlib.sha256((issue.get('body') or '').encode()).hexdigest()[:12]} -->"
+
+
+def told(issue: dict, said: list[str]) -> bool:
+    """Whether the bot's replies on the issue, `said`, oldest first, have refused it as it is written now: one with its mark, or
+    one from before the marks that no reply saying it waits came after."""
+    if any(mark(issue) in text for text in said):
+        return True
+    last = next((text for text in reversed(said) if text.startswith((REFUSES, *WAITED))), "")
+    return last.startswith(REFUSES) and not MARK.search(last)

@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from evidence_core import records as rec
+from evidence_core.coverage import Evidence
 from evidence_core.dataset import Dataset
 from evidence_core.store import Store
 from evidence_store import github, intake
@@ -23,7 +25,7 @@ LIBRARY = "TauCetiProject/TauCeti"
 #: The library's main, oldest first; the datasets are of `b`, `e` and `2`. And a commit of a branch, on no main.
 MAIN = {k: k * 40 for k in "abcdef12"}
 BRANCH = "9" * 40
-NAME = "TauCeti.foo"
+NAME, TEST = "TauCeti.foo", "TauCeti.foo_zero"
 FIXED = "1dbd9e54c88e8861559825b680016cd55bae7792"
 
 
@@ -33,6 +35,7 @@ class Library:
     def __init__(self, datasets: dict[str, dict[str, str]]):
         self.datasets = {MAIN[k]: decls for k, decls in datasets.items()}
         self.down, self.downloads, self.asked = False, [], []
+        self.history, self.dates = list(MAIN.values()), {}  # main, oldest first; and dates that are not in its order
 
     def full(self, commit: str) -> str | None:
         return MAIN["2"] if commit == "main" else next((c for c in [*MAIN.values(), BRANCH] if c.startswith(commit)), None)
@@ -41,14 +44,15 @@ class Library:
         self.asked.append(args)
         if self.down:
             raise RuntimeError("gh: could not connect")
-        order = list(MAIN.values())
+        order = self.history
         if args[:2] == ("release", "list"):
             return [{"tagName": f"dataset-{c[:12]}"} for c in self.datasets] + [{"tagName": "other-1"}]
         if args[:2] == ("api", "graphql"):
             asked = [a.split('"')[0] for a in args[-1].split('object(expression: "')[1:]]
             found = [self.full(c) for c in asked]
-            return {"data": {"repository": {f"c{k}": c and {"committedDate": "2026-12-05T00:00:00Z" if c == BRANCH else
-                                                            f"2026-12-{order.index(c) + 1:02d}T00:00:00Z"}
+            count = lambda c: 5 if c == BRANCH else order.index(c) + 1  # noqa: E731
+            return {"data": {"repository": {f"c{k}": c and {"committedDate": self.dates.get(c, f"2026-12-{count(c):02d}T00:00:00Z"),
+                                                            "history": {"totalCount": count(c)}}
                                             for k, c in enumerate(found)}}}
         base, head = map(self.full, args[-1].split("/compare/")[1].split("?")[0].split("..."))
         if BRANCH in (base, head):
@@ -103,19 +107,23 @@ class UnpublishedCommitTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def run_intake(self, library: Library, commit: str, *comments: tuple[str, str], kind: str = "problem", announce: bool = True):
+    def run_intake(self, library: Library, commit: str, *comments: tuple[str, str], kind: str = "problem", announce: bool = True,
+                   fresh: bool = True, said_before: tuple[str, ...] = (), extra: str = "", state: str = "open"):
         if hasattr(unpublished_commit, "_published"):
             unpublished_commit._published.cache_clear()  # each run is a process of its own
-        shutil.rmtree(self.dir / "records")  # intake adds to the files: each run here starts from an empty store
-        (self.dir / "records").mkdir()
+        if fresh:  # intake adds to the store's files
+            shutil.rmtree(self.dir / "records")
+            (self.dir / "records").mkdir()
         store = Store.load(self.dir)
         said = {"problem": "### What is wrong\n\nsomething else\n\n### Why\n\nIt is wrong.",
-                "question": "### Question\n\nWhy so?", "review": "### Why\n\nIt is right."}[kind]
-        issue = {"number": 7, "labels": [{"name": f"evidence:{kind}"}], "created_at": "2026-12-27T20:00:00Z",
+                "question": "### Question\n\nWhy so?", "review": "### Why\n\nIt is right.",
+                "test": f"### Tested by\n\n{TEST}\n\n### What it checks\n\nValue at zero"}[kind]
+        issue = {"number": 7, "state": state, "labels": [{"name": f"evidence:{kind}"}], "created_at": "2026-12-27T20:00:00Z",
                  "user": {"login": "reporter", "type": "User"}, "author_association": "CONTRIBUTOR",
-                 "body": f"### Declaration\n\n{NAME}\n\n### Commit\n\n{commit}\n\n{said}\n"}
+                 "body": f"### Declaration\n\n{NAME}\n\n### Commit\n\n{commit}\n\n{said}\n{extra}"}
         told = [{"id": k, "html_url": f"https://github.com/o/r/issues/7#issuecomment-{k}", "body": text, "user": {"login": who},
-                 "author_association": "MEMBER", "created_at": f"2026-12-28T0{k}:00:00Z"} for k, (who, text) in enumerate(comments)]
+                 "author_association": "MEMBER", "created_at": f"2026-12-28T0{k}:00:00Z"}
+                for k, (who, text) in enumerate([*comments, *(("github-actions[bot]", x) for x in said_before)])]
         ctx = Context(repo="o/r", store=store, dataset=library.dataset, maintainers=frozenset(["CBirkbeck"]))
         with mock.patch.object(github, "gh_json", library.gh_json), mock.patch.object(github, "gh", library.gh):
             return standard_intake.process(issue, told, ctx, announce)
@@ -219,6 +227,85 @@ class UnpublishedCommitTests(unittest.TestCase):
                 out = self.run_intake(library, commit)
                 self.assertEqual((out.records, out.labels), ([], [(7, ["evidence:needs-fix"], [])]))
                 self.assertIn(why, out.replies[0][1])
+
+    def test_a_report_recorded_late_cancels_no_yes_given_since(self):
+        library = Library({"b": {NAME: "m1"}, "e": {NAME: "m1"}})
+        for given, cancelled in (("2026-12-28T00:00:00Z", False), ("2026-12-26T00:00:00Z", True)):
+            with self.subTest(given=given):
+                shutil.rmtree(self.dir / "records")
+                (self.dir / "records").mkdir()
+                now = library.dataset(MAIN["e"])
+                yes = rec.with_id({"schema": rec.SCHEMA, "kind": "review", "verdict": "accept", "text": "It is right.", "at": given,
+                                   "subject": rec.subject_from_decl(now.by_name[NAME], now), "origin": {"kind": "issue", "ref": "o/r#9"},
+                                   "by": intake.author_of({"login": "reporter", "type": "User"}, None)})
+                Store.load(self.dir).add([yes])
+                out = self.run_intake(library, MAIN["c"], ("reporter", f"/fixed {FIXED}"), announce=False, fresh=False)
+                problem, status = out.records
+                self.assertEqual(problem.get("links"), {"supersedes": yes["id"]} if cancelled else None)
+                self.assertEqual((problem["id"], status["target"]), (rec.record_id(problem), problem["id"]))
+                evidence = Evidence.resolve(Store.load(self.dir).records, now)
+                self.assertEqual(yes["id"] in evidence.superseded_by, cancelled)
+                again = self.run_intake(library, MAIN["c"], ("reporter", f"/fixed {FIXED}"), announce=False, fresh=False)
+                self.assertEqual((again.records, again.replies, again.close), ([], [], []))
+
+    def test_a_form_that_waited_and_is_refused_is_told_once(self):
+        library = Library({"b": {NAME: "m1"}})
+        waits = self.run_intake(library, MAIN["c"], kind="review").replies[0][1]
+        library.datasets[MAIN["e"]] = {NAME: "m2"}
+        for before in ((waits,), (), ("There is no dataset of the library at `cccccccccccc` yet (one is built after each commit). …",)):
+            out = self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=before)
+            self.assertEqual((out.records, out.labels, len(out.replies)), ([], [(7, ["evidence:needs-fix"], [])], 1), before)
+            self.assertIn("the meaning of `TauCeti.foo` changed", out.replies[0][1])
+            told = (*before, out.replies[0][1])
+            again = self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=told)
+            self.assertEqual((again.records, again.replies, again.labels), ([], [], []))
+        # The form edited since, and not read then: told of what it says now, once. A closed issue is left alone.
+        out = self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=told, extra="More.")
+        self.assertEqual(len(out.replies), 1)
+        self.assertEqual(self.run_intake(library, MAIN["c"], kind="review", announce=False, state="closed").replies, [])
+
+    def test_a_form_refused_before_these_replies_is_not_told_again(self):
+        library = Library({"b": {NAME: "m1"}, "e": {}})
+        old = "Not recorded yet:\n\n- `TauCeti.foo` is not a declaration of the library at `eeeeeeeeeeee`."
+        self.assertEqual(self.run_intake(library, MAIN["e"], announce=False, said_before=(old,)).replies, [])
+        # One that waited for its own commit's dataset, which came without the declaration, is told.
+        out = self.run_intake(library, MAIN["e"], announce=False, said_before=("The site has no dataset of the library at `e`",))
+        self.assertIn("is not a declaration of the library", out.replies[0][1])
+        self.assertEqual(out.labels, [(7, ["evidence:needs-fix"], [])])
+
+    def test_a_test_is_carried_only_when_both_declarations_have_the_same_meaning(self):
+        same = Library({"b": {NAME: "m1", TEST: "t1"}, "e": {NAME: "m1", TEST: "t1"}})
+        out = self.run_intake(same, MAIN["c"], kind="test")
+        self.assertEqual((out.records[0]["test"]["hashes"]["meaning"], out.records[0]["subject"]["commit"]), ("t1", MAIN["e"]))
+        for before, after in (({NAME: "m1", TEST: "t1"}, {NAME: "m1", TEST: "t2"}), ({NAME: "m1"}, {NAME: "m1", TEST: "t2"}),
+                              ({NAME: "m1", TEST: "t1"}, {NAME: "m1"}), ({NAME: "m1"}, {NAME: "m1"}),
+                              ({NAME: "m1", TEST: "t1"}, {NAME: "m2", TEST: "t1"})):
+            with self.subTest(before=before, after=after):
+                out = self.run_intake(Library({"b": before, "e": after}), MAIN["c"], kind="test")
+                self.assertEqual((out.records, out.close, out.labels), ([], [], [(7, ["evidence:needs-fix"], [])]))
+                self.assertIn(f"`{NAME if after.get(NAME) == 'm2' else TEST}`", out.replies[0][1])
+
+    def test_the_whole_hash_given_is_the_commits(self):
+        library = Library({"b": {NAME: "m1"}, "e": {NAME: "m1"}})
+        for commit, why in (("e" * 12 + "xyz", "is not a commit: give its hash"), ("e" * 12 + "0" * 28, "is not a commit of"),
+                            ("e" * 41, "is not a commit: give its hash")):
+            with self.subTest(commit=commit):
+                out = self.run_intake(library, commit)
+                self.assertEqual((out.records, out.labels), ([], [(7, ["evidence:needs-fix"], [])]))
+                self.assertIn(why, out.replies[0][1])
+        for commit in ("E" * 40, "E" * 12, "e" * 20):
+            with self.subTest(commit=commit):
+                self.assertEqual(self.run_intake(library, commit).records[0]["subject"]["commit"], MAIN["e"])
+
+    def test_the_nearest_datasets_are_by_ancestry_whatever_the_dates(self):
+        library = Library({"b": {NAME: "m1"}, "e": {NAME: "m2"}, "f": {NAME: "m1"}})
+        for name, dates in (("e before c", {MAIN["e"]: "2026-12-01T12:00:00Z"}), ("b after f", {MAIN["b"]: "2026-12-30T00:00:00Z"}),
+                            ("e after f", {MAIN["e"]: "2026-12-30T00:00:00Z"})):
+            with self.subTest(name):
+                library.dates = dates
+                out = self.run_intake(library, MAIN["c"], kind="review")
+                self.assertEqual(out.records, [])
+                self.assertIn("(meaning hash `m1`) and `eeeeeeeeeeee` (`m2`)", out.replies[0][1])
 
     def test_a_short_hash_of_a_commit_with_a_dataset_is_that_dataset(self):
         out = self.run_intake(Library({"b": {NAME: "m1"}, "e": {NAME: "m2"}, "2": {NAME: "m3"}}), "e" * 7)

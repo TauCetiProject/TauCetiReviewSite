@@ -762,7 +762,8 @@ def process(issue: dict, comments: list[dict], ctx: Context, announce: bool = Tr
     (`keyed`), evidence-store's reading of the other issues included."""
     ctx = replace(ctx, store=keyed(ctx.store, ctx.repo))
     if not intake.is_bulk(issue):
-        return THEIR_PROCESS(issue, comments, ctx, announce, events)
+        said = [c.get("body") or "" for c in sorted(comments, key=when) if (c.get("user") or {}).get("login") in intake.BOTS]
+        return THEIR_PROCESS({**issue, "bot_said": said}, comments, ctx, announce, events)
     ctx = replace(ctx, dataset=latest_once(ctx.dataset))  # one look-up of the latest dataset for this run, a failure too
     deferred: dict[str, tuple[int, ...]] = {}  # each comment answered, and the lines its latest reply deferred
     unread: set[str] = set()  # those whose latest reply said there was no dataset to read a line against
@@ -801,14 +802,23 @@ def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Out
     without its reasons is refused with the approval to give instead, on the bulk issue, and an AI agent's yes is
     recorded with the note on the earlier form. A form about a commit that has no dataset is read at another
     (unpublished_commit.py), and its reply says at which and why, or why it waits or is refused."""
-    reader = unpublished_commit.reader(issue, ctx)
-    out, r = THEIR_PROCESS_ISSUE(issue, replace(ctx, dataset=reader) if reader else ctx, announce)
-    n = issue.get("number")
-    if reader and announce and reader.waits:
-        out.replies = [(n, unpublished_commit.WAITS.format(commit=reader.waits[:12]))]
-    elif reader and announce and reader.refused:
-        out.replies = [(n, f"Not recorded yet:\n\n- {reader.refused}\n\nEdit the issue to fix it, and it will be read again.")]
-        out.labels.append((n, ["evidence:needs-fix"], []))
+    reader, n = unpublished_commit.reader(issue, ctx), issue.get("number")
+    if reader is None:
+        out, r = THEIR_PROCESS_ISSUE(issue, ctx, announce)
+    else:
+        # Asked to announce, whatever the run, so that what it would say is known; and then said, or not.
+        out, r = THEIR_PROCESS_ISSUE(issue, replace(unpublished_commit.as_written(issue, ctx), dataset=reader), True)
+        if reader.waits:
+            out.replies = [(n, unpublished_commit.WAITS.format(commit=reader.waits[:12]))]
+        elif reader.refused:
+            out.replies = [(n, f"{unpublished_commit.REFUSES}\n\n- {reader.refused}\n\nEdit the issue to fix it, and it will "
+                               "be read again.")]
+            out.labels = [(n, ["evidence:needs-fix"], [])]
+        # A sweep tells an open issue that it is refused, if it was not told; `process` gives what the bot said on it.
+        tell = not reader.waits and issue.get("state", "open") == "open" and "bot_said" in issue \
+            and not unpublished_commit.told(issue, issue["bot_said"])
+        if r is None and not announce and not tell:
+            out = Outcome()
     review = forms.kind_of(issue.get("labels", [])) == "review"
     made = r is not None and r in out.records
 
@@ -817,6 +827,8 @@ def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Out
             text = text.replace(NEEDS_TEXT, BARE_YES.format(repo=ctx.repo, bulk=bulk_issue()))
         if made and reader and reader.note:
             text += "\n\n" + reader.note
+        if reader and r is None and not reader.waits:
+            text += "\n\n" + unpublished_commit.mark(issue)
         return noted(text, r, ctx.repo) if made else text
 
     out.replies = [(m, say(text) if m == n else text) for m, text in out.replies]
