@@ -93,6 +93,7 @@ from evidence_store.intake import Context, Outcome
 
 import pr_links
 import standard
+import unpublished_commit
 from common import from_origin, load_settings, origin_key
 
 OURS = ("Approve", "Write", "Edit", "Restore")
@@ -761,7 +762,8 @@ def process(issue: dict, comments: list[dict], ctx: Context, announce: bool = Tr
     (`keyed`), evidence-store's reading of the other issues included."""
     ctx = replace(ctx, store=keyed(ctx.store, ctx.repo))
     if not intake.is_bulk(issue):
-        return THEIR_PROCESS(issue, comments, ctx, announce, events)
+        said = [c.get("body") or "" for c in sorted(comments, key=when) if (c.get("user") or {}).get("login") in intake.BOTS]
+        return THEIR_PROCESS({**issue, "bot_said": said}, comments, ctx, announce, events)
     ctx = replace(ctx, dataset=latest_once(ctx.dataset))  # one look-up of the latest dataset for this run, a failure too
     deferred: dict[str, tuple[int, ...]] = {}  # each comment answered, and the lines its latest reply deferred
     unread: set[str] = set()  # those whose latest reply said there was no dataset to read a line against
@@ -798,17 +800,43 @@ def bulk_issue() -> int:
 def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Outcome, dict | None]:
     """evidence-store's `process_issue`, saying what an AI agent's yes is now: the review form from an agent
     without its reasons is refused with the approval to give instead, on the bulk issue, and an AI agent's yes is
-    recorded with the note on the earlier form."""
-    out, r = THEIR_PROCESS_ISSUE(issue, ctx, announce)
+    recorded with the note on the earlier form. A form about a commit that has no dataset is read at another
+    (unpublished_commit.py), and its reply says at which and why, or why it waits or is refused. A yes read after a
+    later answer of its reviewer is not recorded, and its issue is closed."""
+    reader, n = unpublished_commit.reader(issue, ctx), issue.get("number")
+    if reader is None:
+        out, r = THEIR_PROCESS_ISSUE(issue, ctx, announce)
+    else:
+        # Asked to announce, whatever the run, so that what it would say is known; and then said, or not.
+        out, r = THEIR_PROCESS_ISSUE(issue, replace(unpublished_commit.as_written(issue, ctx), dataset=reader), True)
+        later = unpublished_commit.answered_since(r, ctx) if r in out.records else None
+        if later:
+            out, r = Outcome(replies=[(n, unpublished_commit.PASSED.format(name=r["subject"]["name"], id=later["id"]))],
+                             labels=[(n, [], ["evidence:needs-fix"])], close=[(n, "not planned")]), None
+        elif reader.waits:
+            out.replies = [(n, unpublished_commit.WAITS.format(commit=reader.waits[:12]))]
+        elif reader.refused:
+            out.replies = [(n, f"{unpublished_commit.REFUSES}\n\n- {reader.refused}\n\nEdit the issue to fix it, and it will "
+                               "be read again.")]
+            out.labels = [(n, ["evidence:needs-fix"], [])]
+        # A sweep tells an open issue that it is refused, if it was not told; `process` gives what the bot said on it.
+        tell = reader.waits is None and issue.get("state", "open") == "open" and "bot_said" in issue \
+            and not unpublished_commit.told(issue, issue["bot_said"], reader.compared)
+        if r is None and not announce and not tell:
+            out = Outcome()
     review = forms.kind_of(issue.get("labels", [])) == "review"
     made = r is not None and r in out.records
 
     def say(text: str) -> str:
         if review and NEEDS_TEXT in text:
             text = text.replace(NEEDS_TEXT, BARE_YES.format(repo=ctx.repo, bulk=bulk_issue()))
+        if made and reader and reader.note:
+            text += "\n\n" + reader.note
+        if reader and r is None and reader.waits is None:
+            text += "\n\n" + unpublished_commit.mark(issue, reader.compared)
         return noted(text, r, ctx.repo) if made else text
 
-    out.replies = [(n, say(text) if n == issue.get("number") else text) for n, text in out.replies]
+    out.replies = [(m, say(text) if m == n else text) for m, text in out.replies]
     return out, r
 
 
