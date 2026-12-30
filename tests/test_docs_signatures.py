@@ -1,8 +1,15 @@
+import contextlib
+import io
 import json
+import pickle
 import sys
 import tempfile
 import unittest
+import urllib.error
+from email.message import Message
+from email.utils import formatdate
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
@@ -147,8 +154,8 @@ class FieldTests(unittest.TestCase):
                           "Mathlib/NumberTheory/ModularForms/Basic.lean"))
 
 
-class FacetTests(unittest.TestCase):
-    """The facet written into a dataset: what the docs have, page by page, for the dataset's declarations."""
+class FacetCase(unittest.TestCase):
+    """A dataset, and the docs' pages for it."""
 
     PAGES = {"M.Row": "RowInsertion.html", "M.Cat": "Cat.html", "M.Albert": "AlbertAlgebra.html"}
 
@@ -177,11 +184,17 @@ class FacetTests(unittest.TestCase):
 
     def run_it(self, d: Path, changed=lambda old, new: set(), **kw) -> dict:
         settings = {"library": {"repo": "o/r", "docs": "https://example.org/docs"}}
-        return dsig.run(d, settings, fetch=kw.pop("fetch", self.fetch()), changed=changed, jobs=2, **kw)
+        kw = {"fetch": self.fetch(), "sleep": lambda seconds: None, **kw}
+        with contextlib.redirect_stderr(io.StringIO()):
+            return dsig.run(d, settings, changed=changed, jobs=2, **kw)
 
     def facet(self, d: Path) -> dict:
         rows = [json.loads(line) for line in (d / "facets" / "docs-signature.jsonl").read_text(encoding="utf-8").splitlines()]
         return {r["decl"]: r for r in rows}
+
+
+class FacetTests(FacetCase):
+    """The facet written into a dataset: what the docs have, page by page, for the dataset's declarations."""
 
     def test_the_dataset_gets_the_facet(self):
         d = self.dataset()
@@ -228,6 +241,121 @@ class FacetTests(unittest.TestCase):
         self.assertFalse((d / "facets" / "docs-signature.jsonl").exists())
 
 
+def refused(code: int, after: str | None = None) -> urllib.error.HTTPError:
+    """The host's answer ``code``, with ``after`` as its `Retry-After`."""
+    headers = Message()
+    if after is not None:
+        headers["Retry-After"] = after
+    return urllib.error.HTTPError("https://example.org/docs/M.html", code, "refused", headers, None)
+
+
+class SweepTests(FacetCase):
+    """Pages that do not come at first are asked for again in later sweeps (run 52738287723: 1,312 of 101,924 did
+    not come within the seven seconds each was given, and the dataset was thrown away)."""
+
+    def test_a_page_that_comes_in_a_later_sweep_is_read(self):
+        waits, back = [], self.fetch()
+
+        def fetch(docs: str, module: str) -> str | None:
+            if module != "M.Albert" and len(waits) < (3 if module == "M.Row" else 1):
+                raise refused(503)
+            return back(docs, module)
+        d = self.dataset()
+        r = self.run_it(d, fetch=fetch, max_unread=0, sleep=waits.append)
+        self.assertTrue(r["written"])
+        self.assertEqual((r["unread"], r["pages"], r["missing"], r["again"]), ([], 3, ["M.Gone"], 3))
+        self.assertIn("TauCeti.reverseRowBump_eq_some_iff", self.facet(d))
+        self.assertEqual(waits, list(dsig.WAITS[:3]))  # and no longer than it takes
+        self.assertIn("0 pages that did not come, of 3 asked for again in later sweeps.", dsig.summary(r))
+
+    def test_pages_that_never_come_stop_it_and_the_log_says_why(self):
+        waits = []
+
+        def fetch(docs: str, module: str) -> str | None:
+            raise {"M.Row": refused(503), "M.Cat": refused(503), "M.Albert": TimeoutError(),
+                   "M.Gone": urllib.error.URLError(ConnectionResetError())}[module]
+        d = self.dataset()
+        r = self.run_it(d, fetch=fetch, max_unread=3, sleep=waits.append)
+        self.assertFalse(r["written"])
+        self.assertFalse((d / "facets" / "docs-signature.jsonl").exists())
+        self.assertEqual(r["unread"], ["M.Albert", "M.Cat", "M.Gone", "M.Row"])
+        self.assertEqual(waits, list(dsig.WAITS))
+        self.assertLessEqual(sum(dsig.WAITS + dsig.WAITS_OUTSIDE), 600)
+        text = dsig.summary(r)
+        for part in ("HTTP 503: 2", "TimeoutError: 1", "ConnectionResetError: 1", "of 4 asked for again"):
+            self.assertIn(part, text)
+
+    def test_nothing_waits_when_every_page_comes(self):
+        waits = []
+        r = self.run_it(self.dataset(), sleep=waits.append)
+        self.assertEqual((waits, r["again"]), ([], 0))
+        self.assertIn("0 pages that did not come.", dsig.summary(r))
+
+    def test_a_sweep_stops_where_the_host_is_not_back(self):
+        # Of 200 pages the sweep that finds the host still down asks for one batch, and the next reads them all.
+        waits, asked = [], []
+
+        def fetch(docs: str, module: str) -> str | None:
+            asked.append(module)
+            if len(waits) < 2:
+                raise refused(503)
+            return None
+        with contextlib.redirect_stderr(io.StringIO()):
+            pages, missing, unread, again = dsig.read_pages(fetch, "https://example.org/docs", [f"M.{i}" for i in range(200)],
+                                                            8, waits=(1, 2), sleep=waits.append)
+        self.assertEqual((len(missing), unread, again), (200, {}, 200))
+        self.assertEqual(len(asked), 200 + dsig.SWEEP_BATCH + 200)
+        self.assertFalse(set(asked[200:200 + dsig.SWEEP_BATCH]) & set(asked[200 + dsig.SWEEP_BATCH:][:180]))  # the others first
+
+    def test_what_went_wrong_crosses_from_one_process_to_another(self):
+        def fetch(docs: str, module: str) -> str | None:
+            raise refused(429)
+        with self.assertRaises(dsig.Unread) as e:
+            dsig.read_page(fetch, "https://example.org/docs", "M.Row")
+        self.assertEqual(dsig.kind(pickle.loads(pickle.dumps(e.exception))), "HTTP 429")
+
+
+class RetryTests(unittest.TestCase):
+    """One page or file, asked for up to four times."""
+
+    def page(self, *answers) -> tuple[str | None, list[float], int]:
+        """What fetch_page gives when the host answers so, the seconds it waited, and how often it asked."""
+        waits: list[float] = []
+        with mock.patch.object(dsig, "get", side_effect=answers) as get:
+            return dsig.fetch_page("https://example.org/docs", "M.Row", sleep=waits.append), waits, get.call_count
+
+    def test_retry_after_is_waited_for(self):
+        self.assertEqual(self.page(refused(429, "7"), refused(503, "9"), b"page"), ("page", [7, 9], 3))
+
+    def test_up_to_a_bound_and_never_less_than_without_it(self):
+        self.assertEqual(self.page(refused(503, "3600"), refused(503, "0"), b"page"), ("page", [dsig.RETRY_AFTER_MAX, 2], 3))
+
+    def test_a_retry_after_that_is_a_date(self):
+        with mock.patch.object(dsig.time, "time", return_value=1_800_000_000.0):
+            self.assertEqual(self.page(refused(503, formatdate(1_800_000_020, usegmt=True)), b"page"), ("page", [20], 2))
+
+    def test_without_one_or_with_another_error_as_before(self):
+        self.assertEqual(self.page(refused(503), refused(503, "soon"), OSError(), b"page"), ("page", [1, 2, 4], 4))
+        self.assertEqual(self.page(refused(500, "9"), b"page"), ("page", [1], 2))
+
+    def test_a_404_is_a_missing_page_and_is_not_asked_for_again(self):
+        self.assertEqual(self.page(refused(404, "9")), (None, [], 1))
+        with mock.patch.object(dsig, "get", side_effect=refused(404)) as get:
+            waits: list[float] = []
+            fetch = lambda docs, m: dsig.fetch_page(docs, m, sleep=waits.append)  # noqa: E731
+            r = dsig.read_pages(fetch, "https://example.org/docs", ["M.Row"], 1, sleep=waits.append)
+        self.assertEqual((r, waits, get.call_count), (({}, ["M.Row"], {}, 0), [], 1))
+
+    def test_a_file_of_a_repository_too(self):
+        waits: list[float] = []
+        with mock.patch.object(dsig.urllib.request, "urlopen", side_effect=[refused(429, "7"), io.BytesIO(b"the file")]):
+            self.assertEqual(dsig.fetch_raw("o/r", "main", "A.lean", sleep=waits.append), "the file")
+        self.assertEqual(waits, [7])
+        with mock.patch.object(dsig.urllib.request, "urlopen", side_effect=refused(404, "9")) as get:
+            self.assertIsNone(dsig.fetch_raw("o/r", "main", "A.lean", sleep=waits.append))
+        self.assertEqual((waits, get.call_count), ([7], 1))
+
+
 class OutsideTests(unittest.TestCase):
     """Declarations outside the library, from Mathlib's docs (which hold Lean's, Batteries' and Aesop's too).
     Those show Mathlib's latest version, not the one the dataset pins, so a header is taken only where it
@@ -268,7 +396,8 @@ class OutsideTests(unittest.TestCase):
             return fixture(page) if page else None
         settings = {"library": {"repo": "o/r", "docs": "https://example.org/docs",
                                 "upstream_docs": "https://example.org/mathlib"}}
-        return dsig.run(d, settings, fetch=fetch, changed=lambda old, new: set(), jobs=2)
+        with contextlib.redirect_stderr(io.StringIO()):
+            return dsig.run(d, settings, fetch=fetch, changed=lambda old, new: set(), jobs=2, sleep=lambda seconds: None)
 
     def facet(self, d: Path) -> dict:
         rows = [json.loads(line) for line in (d / "facets" / "docs-signature.jsonl").read_text(encoding="utf-8").splitlines()]

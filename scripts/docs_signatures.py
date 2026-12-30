@@ -28,6 +28,10 @@ the pin stands. Its fields come with it only where the file the page was built f
 revision the library pins (its lake-manifest.json, and lean-toolchain for Lean's own). A page of those docs
 that does not come stops nothing.
 
+A page that does not come is asked for again, once the others have been read, in later sweeps, a few pages at
+a time, with a wait before each: a while in which the docs' host refuses or is down costs minutes, not the
+dataset. What went wrong is printed before each sweep, by kind (`HTTP 503`, `TimeoutError`).
+
 Exit 0 when the facet is written; 1 when more pages than --max-unread could not be read, and then nothing
 is written; 2 on bad input.
 """
@@ -42,6 +46,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -59,6 +65,14 @@ VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "met
 SPACES = re.compile(r"\s+")
 #: A link to a source file at a commit, `https://github.com/<owner>/<name>/blob/<commit>/<path>#L…`.
 SOURCE = re.compile(r"https://github\.com/([^/]+/[^/]+)/blob/([0-9a-f]{40})/([^#?]+)")
+#: The seconds waited before each later sweep for the pages that did not come: the library's, which can stop the
+#: dataset, and those outside it, which cannot. Nine minutes in all.
+WAITS, WAITS_OUTSIDE = (30, 60, 120, 240), (30, 60)
+#: A later sweep asks for the pages in batches of SWEEP_BATCH, SWEEP_JOBS at once, and stops at a batch of which none
+#: came: the host is not back, and the next sweep starts with the others.
+SWEEP_JOBS, SWEEP_BATCH = 4, 20
+#: The longest a `Retry-After` is waited for, in seconds: a host that asks for more is left to the later sweeps.
+RETRY_AFTER_MAX = 30
 
 
 def constant(href: str) -> str | None:
@@ -245,7 +259,18 @@ def parse(html: str) -> DocsPage:
     return p
 
 
-def fetch_page(docs: str, module: str, tries: int = 4) -> str | None:
+def pause(e: OSError, i: int) -> float:
+    """The seconds to wait after failure ``i`` (from 0) to fetch something: 1, 2, 4, …, or as long as the host asks
+    for (`Retry-After` on a 429 or a 503: seconds, or a date), when that is longer, up to RETRY_AFTER_MAX."""
+    after = (e.headers.get("Retry-After") or "").strip() if getattr(e, "code", None) in (429, 503) and e.headers else ""
+    try:
+        asked = float(after) if after.isdecimal() else parsedate_to_datetime(after).timestamp() - time.time()
+    except (ValueError, OverflowError):  # no such header, or not one that says when
+        asked = 0
+    return max(2 ** i, min(asked, RETRY_AFTER_MAX))
+
+
+def fetch_page(docs: str, module: str, tries: int = 4, sleep=time.sleep) -> str | None:
     """A module's docs page, or None when the docs have no such page."""
     url = f"{docs}/{module.replace('.', '/')}.html"
     for i in range(tries):
@@ -256,14 +281,16 @@ def fetch_page(docs: str, module: str, tries: int = 4) -> str | None:
                 return None
             if i == tries - 1:
                 raise
-        except OSError:
+            wait = pause(e, i)
+        except OSError as e:
             if i == tries - 1:
                 raise
-        time.sleep(2 ** i)
+            wait = pause(e, i)
+        sleep(wait)
     raise AssertionError("unreachable")
 
 
-def fetch_raw(repo: str, rev: str, path: str, tries: int = 4) -> str | None:
+def fetch_raw(repo: str, rev: str, path: str, tries: int = 4, sleep=time.sleep) -> str | None:
     """A file of a GitHub repository at a revision, or None when it has none there."""
     url = f"https://raw.githubusercontent.com/{repo}/{rev}/{urllib.parse.quote(path)}"
     for i in range(tries):
@@ -273,10 +300,12 @@ def fetch_raw(repo: str, rev: str, path: str, tries: int = 4) -> str | None:
         except urllib.error.HTTPError as e:
             if e.code == 404 or i == tries - 1:
                 return None
-        except OSError:
+            wait = pause(e, i)
+        except OSError as e:
             if i == tries - 1:
                 return None
-        time.sleep(2 ** i)
+            wait = pause(e, i)
+        sleep(wait)
     return None
 
 
@@ -309,34 +338,78 @@ def jsonl(path: Path):
                 yield json.loads(line)
 
 
+class Unread(Exception):
+    """A page that did not come, and why, in a word or two: unlike an HTTPError, it crosses from one process to another."""
+
+
+def kind(e: BaseException) -> str:
+    """What went wrong, as the log counts it: the HTTP status, or the exception's class."""
+    if isinstance(e, Unread):
+        return e.args[0]
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, BaseException):
+        return type(e.reason).__name__
+    return type(e).__name__
+
+
+def kinds(unread: dict[str, str]) -> str:
+    """How many pages did not come, by what went wrong, most first: `HTTP 503: 1300, TimeoutError: 12`."""
+    return ", ".join(f"{k}: {n}" for k, n in Counter(unread.values()).most_common())
+
+
 def read_page(fetch, docs: str, module: str) -> DocsPage | None:
     """A module's page, parsed: None when the docs have no such page."""
     try:
         html = fetch(docs, module)
-    except urllib.error.HTTPError as e:  # which does not cross from one process to another
-        raise OSError(f"{e} ({e.url})") from None
-    return None if html is None else parse(html)
+        return None if html is None else parse(html)
+    except Exception as e:  # noqa: BLE001 -- a page that did not come is counted
+        raise Unread(kind(e)) from None
 
 
-def read_pages(fetch, docs: str, modules, jobs: int) -> tuple[dict[str, DocsPage], list[str], list[str]]:
+def read_pages(fetch, docs: str, modules, jobs: int, waits=WAITS,
+               sleep=time.sleep) -> tuple[dict[str, DocsPage], list[str], dict[str, str], int]:
     """The pages of ``modules`` in the docs at ``docs``, parsed; the modules they have no page for; those whose
-    page did not come."""
+    page did not come, each with what went wrong; and how many were asked for again in later sweeps, one after each
+    of ``waits``."""
     pages: dict[str, DocsPage] = {}
-    missing, unread = [], []
-    with page_pool(jobs, fetch is fetch_page) as pool:
-        futures = {pool.submit(read_page, fetch, docs, m): m for m in sorted(modules)}
-        for f in cf.as_completed(futures):
-            m = futures.pop(f)
-            try:
-                p = f.result()
-            except Exception:  # noqa: BLE001 -- a page that did not come is counted
-                unread.append(m)
-                continue
-            if p is None:
-                missing.append(m)
-            else:
-                pages[m] = p
-    return pages, missing, unread
+    missing: list[str] = []
+
+    def read(asked: list[str], jobs: int) -> dict[str, str]:
+        """Those of ``asked`` that did not come."""
+        failed: dict[str, str] = {}
+        with page_pool(jobs, fetch is fetch_page) as pool:
+            futures = {pool.submit(read_page, fetch, docs, m): m for m in asked}
+            for f in cf.as_completed(futures):
+                m = futures.pop(f)
+                try:
+                    p = f.result()
+                except Exception as e:  # noqa: BLE001 -- a page that did not come is counted
+                    failed[m] = kind(e)
+                    continue
+                if p is None:
+                    missing.append(m)
+                else:
+                    pages[m] = p
+        return failed
+
+    unread = read(sorted(modules), jobs)
+    again = len(unread)
+    for wait in waits:
+        if not unread:
+            break
+        print(f"{len(unread)} pages of {docs} did not come ({kinds(unread)}): asked for again in {wait} s", file=sys.stderr,
+              flush=True)
+        sleep(wait)
+        left, failed = list(unread), {}
+        while left:
+            batch, left = left[:SWEEP_BATCH], left[SWEEP_BATCH:]
+            bad = read(batch, min(jobs, SWEEP_JOBS))
+            failed |= bad
+            if len(bad) == len(batch):
+                break
+        unread = {m: unread[m] for m in left} | failed
+    return pages, missing, unread, again
 
 
 def agrees(docs: dict, lean: dict | None) -> bool:
@@ -361,14 +434,14 @@ def same_file(page: DocsPage, pins: dict[str, str], raw) -> bool:
 
 
 def outside_rows(dataset: Path, names: dict[str, set[str]], docs: str, fetch, jobs: int,
-                 pins: dict[str, str] | None = None, raw=fetch_raw) -> tuple[list[dict], dict]:
+                 pins: dict[str, str] | None = None, raw=fetch_raw, sleep=time.sleep) -> tuple[list[dict], dict]:
     """The rows for the declarations outside the library, from docs that show another version than the
     dataset pins (Mathlib's latest): a header only where it says what Lean prints at the pin, and with it a
     structure's or a class's fields only where its file is the same at the pin as on the page (`pins`: the
     pinned revision of each repository)."""
     wanted = set().union(*names.values()) if names else set()
     lean = {r["decl"]: r for r in jsonl(dataset / "facets" / "signature.jsonl") if r["decl"] in wanted}
-    pages, missing, unread = read_pages(fetch, docs, names, jobs)
+    pages, missing, unread, again = read_pages(fetch, docs, names, jobs, WAITS_OUTSIDE, sleep)
     # Asked once a page, of the pages with fields to give, all at once: a thousand or so, two files each.
     fielded = sorted(m for m, p in pages.items() if any("fields" in p.rows[n] for n in names[m] & p.rows.keys()))
     with cf.ThreadPoolExecutor(jobs) as pool:
@@ -385,17 +458,19 @@ def outside_rows(dataset: Path, names: dict[str, set[str]], docs: str, fetch, jo
                 unfielded += 1
             rows.append(row)
     return rows, {"modules": len(names), "pages": len(pages), "rows": len(rows), "disagree": disagree,
-                  "unfielded": unfielded, "missing": sorted(missing), "unread": sorted(unread)}
+                  "unfielded": unfielded, "missing": sorted(missing), "unread": sorted(unread), "again": again,
+                  "why": kinds(unread)}
 
 
 def run(dataset: Path, settings: dict, source: Path | None = None, fetch=fetch_page, changed=None,
-        jobs: int = 16, max_unread: int = 20, pins: dict[str, str] | None = None, raw=fetch_raw) -> dict:
+        jobs: int = 16, max_unread: int = 20, pins: dict[str, str] | None = None, raw=fetch_raw,
+        sleep=time.sleep) -> dict:
     """Write the facet into ``dataset`` from the docs' pages of its library's modules, and, with
     `library.upstream_docs` set, of the other modules too; what was read, left out and missed.
     ``changed(old, new)`` is the paths that differ between two commits of the library, None when that cannot
     be told. Only the library's pages that do not come can stop it: outside, Lean's printing stands in.
     ``pins`` is the revision of each repository the library builds on (by default, read from ``source``);
-    ``raw(repo, rev, path)`` a file of one at a revision."""
+    ``raw(repo, rev, path)`` a file of one at a revision; ``sleep`` waits before each later sweep."""
     meta = json.loads((dataset / "meta.json").read_text(encoding="utf-8"))
     commit, docs = meta["library"]["commit"], settings["library"]["docs"].rstrip("/")
     if changed is None:
@@ -404,7 +479,7 @@ def run(dataset: Path, settings: dict, source: Path | None = None, fetch=fetch_p
     others: dict[str, set[str]] = {}
     for d in jsonl(dataset / "decls.jsonl"):
         (names if d.get("scope") == "project" else others).setdefault(d["module"], set()).add(d["name"])
-    pages, missing, unread = read_pages(fetch, docs, names, jobs)
+    pages, missing, unread, again = read_pages(fetch, docs, names, jobs, sleep=sleep)
     moved: dict[str, set[str] | None] = {}
     stale, rows = [], []
     for m, p in sorted(pages.items()):
@@ -417,13 +492,14 @@ def run(dataset: Path, settings: dict, source: Path | None = None, fetch=fetch_p
                 continue
         rows += [{"decl": n, **p.rows[n]} for n in sorted(names[m] & p.rows.keys())]
     out = {"written": False, "modules": len(names), "pages": len(pages), "rows": len(rows),
-           "stale": sorted(stale), "missing": sorted(missing), "unread": sorted(unread)}
+           "stale": sorted(stale), "missing": sorted(missing), "unread": sorted(unread), "again": again,
+           "why": kinds(unread)}
     if len(unread) > max_unread:
         return out
     upstream = (settings["library"].get("upstream_docs") or "").rstrip("/")
     if upstream:
         more, out["outside"] = outside_rows(dataset, others, upstream, fetch, jobs,
-                                            pins_of(source) if pins is None else pins, raw)
+                                            pins_of(source) if pins is None else pins, raw, sleep)
         rows += more
     (dataset / "facets").mkdir(exist_ok=True)
     with (dataset / FACET["file"]).open("w", encoding="utf-8") as f:
@@ -437,16 +513,18 @@ def run(dataset: Path, settings: dict, source: Path | None = None, fetch=fetch_p
 
 def summary(r: dict) -> str:
     listed = lambda xs: (": " + ", ".join(xs)) if xs and len(xs) <= 20 else ""  # noqa: E731
+    why = lambda x: (f" ({x['why']})" if x["why"] else "") + (  # noqa: E731
+        f", of {x['again']} asked for again in later sweeps" if x["again"] else "")
     return (f"Statements as the docs show them: {r['rows']} declarations, from {r['pages'] - len(r['stale'])} of "
             f"{r['modules']} modules' pages; {len(r['stale'])} pages left out, their module changed since they were "
             f"built{listed(r['stale'])}; {len(r['missing'])} modules the docs do not have{listed(r['missing'])}; "
-            f"{len(r['unread'])} pages that did not come{listed(r['unread'])}." + (
+            f"{len(r['unread'])} pages that did not come{listed(r['unread'])}{why(r)}." + (
             "" if "outside" not in r else
             f" Outside the library: {r['outside']['rows']} declarations as Mathlib's docs show them, from "
             f"{r['outside']['pages']} of {r['outside']['modules']} modules' pages; {r['outside']['disagree']} headers "
             f"that say otherwise than Lean at the pin, which keep Lean's printing; {r['outside']['unfielded']} "
             f"structures and classes without their fields, their file changed since the pin; {len(r['outside']['missing'])} "
-            f"modules those docs do not have; {len(r['outside']['unread'])} pages that did not come."))
+            f"modules those docs do not have; {len(r['outside']['unread'])} pages that did not come{why(r['outside'])}."))
 
 
 def main(argv: list[str]) -> int:
