@@ -15,9 +15,9 @@ name: Dataset
 #      ├──► roadmaps (the credit of every line, while the parts are extracted) ─────┘
 #      └─ with vars.DATASET_RUNNER ─► server ─► publish; and the way above only should `server` fail
 #
-# `plan` decides, once, the commit, whether its dataset is owed, whether this is a dry run, and the extractor
-# release; `cache` fetches Tau Ceti's Lake cache once, for every part; each `part` builds Tau Ceti from the caches
-# and extracts its part (trust-extract --only-part); `merge` merges them (--merge-parts) into the dataset, byte for
+# `plan` decides, once, the revision of this repository every job runs, the commit, whether its dataset is owed,
+# whether this is a dry run, and the extractor release; `cache` fetches Tau Ceti's Lake cache once, for every
+# part; each `part` builds Tau Ceti from the caches and extracts its part (trust-extract --only-part); `merge` merges them (--merge-parts) into the dataset, byte for
 # byte the one the single runner wrote, and the steps after the extraction run on it as before. The merge takes only
 # parts the same release extracted with the same options, each holding the modules its cut gives it, and all of
 # them; otherwise it fails and writes nothing: nothing is published unless every part is there. A part that failed
@@ -77,6 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      revision: ${{ steps.revision.outputs.revision }}
       commit: ${{ steps.commit.outputs.commit }}
       tag: ${{ steps.commit.outputs.tag }}
       done: ${{ steps.published.outputs.done }}
@@ -90,6 +91,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+      # What every other job checks out of this repository, too: main moves while a dataset is extracted, and each job
+      # would otherwise run the scripts of the moment it started. It is the branch's tip, not github.sha: Follow has
+      # just pushed the pin this reads. (The library's commit is another: `commit`, below.)
+      - name: Which revision of this repository
+        id: revision
+        run: |
+          revision=$(git rev-parse HEAD)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -168,7 +177,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
           persist-credentials: false
       - name: The dataset
         run: OUT="$RUNNER_TEMP/out" bash scripts/dataset_server.sh
@@ -204,7 +213,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -255,7 +264,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -287,7 +296,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - name: Tau Ceti at the commit
         run: |
           git clone -q https://github.com/TauCetiProject/TauCeti "$RUNNER_TEMP/TauCeti"
@@ -338,7 +347,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -393,7 +402,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -424,7 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ needs.plan.outputs.revision }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

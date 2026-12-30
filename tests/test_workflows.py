@@ -263,9 +263,52 @@ class DatasetWorkflowTests(unittest.TestCase):
             if f.name.startswith("evidence-"):
                 continue  # evidence-store's, generated
             for name, job in load(f.name)["jobs"].items():
+                if f.name == "dataset.yml" and name != "plan":
+                    continue  # the revision its plan took (the test below)
                 for s in steps(job):
                     if s.get("uses", "").startswith("actions/checkout@"):
                         self.assertEqual((s.get("with") or {}).get("ref"), "${{ github.ref }}", f"{f.name}: {name}")
+
+    def test_every_job_of_a_dataset_runs_the_one_revision_its_plan_took(self):
+        # main moves while a dataset is extracted: a branch checked out by each job gave them different scripts.
+        jobs = load("dataset.yml")["jobs"]
+        plan = steps(jobs["plan"])
+        self.assertTrue(plan[0]["uses"].startswith("actions/checkout@"))
+        self.assertEqual((plan[1]["id"], jobs["plan"]["outputs"]["revision"]), ("revision", "${{ steps.revision.outputs.revision }}"))
+        self.assertNotIn("if", plan[1])
+        with tempfile.TemporaryDirectory() as tmp:  # what is checked out, not what the branch or the event names
+            git = ["git", "-C", tmp, "-c", "user.name=Test", "-c", "user.email=test@example.org"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
+            out = Path(tmp) / "out"
+            subprocess.run(["bash", "-e", "-c", plan[1]["run"]], check=True, cwd=tmp, capture_output=True,
+                           env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "GITHUB_SHA": "0" * 40})
+            self.assertEqual(out.read_text(encoding="utf-8"), f"revision={head}")
+        pinned = set()
+        for name, job in jobs.items():
+            if name == "plan":
+                continue
+            for s in steps(job):
+                if s.get("uses", "").startswith("actions/checkout@"):
+                    self.assertEqual(s["with"]["ref"], "${{ needs.plan.outputs.revision }}", name)
+                    self.assertNotIn("repository", s["with"], name)
+                    self.assertIn("plan", [job["needs"]] if isinstance(job["needs"], str) else job["needs"], name)  # or it is empty
+                    pinned.add(name)
+        # GitHub's runners, and our server's way; `missing` checks nothing out.
+        self.assertEqual(pinned, {"roadmaps", "cache", "part", "again", "merge"} | {"server", "publish"})
+        self.assertEqual(set(jobs) - pinned, {"plan", "missing"})
+        # Nothing takes this repository again by another way: the parts' action, or a script.
+        self.assertFalse([s for s in self.part_action()["runs"]["steps"] if s.get("uses", "").startswith("actions/checkout@")])
+        for text in (self.part_runs(), *map(runs, jobs.values()), *((SCRIPTS / f"{x}.sh").read_text(encoding="utf-8")
+                                                                    for x in ("dataset_server", "publish_dataset", "tauceti_cache"))):
+            self.assertNotRegex(text, r"git (pull|fetch)|git clone .*TauCetiReviewSite")
+
+    def test_follow_leaves_the_revision_to_the_datasets_plan(self):
+        # `pin` pushes the new pin: the commit that started the run does not have it, the branch's tip the plan takes does.
+        jobs = load("follow.yml")["jobs"]
+        self.assertEqual((jobs["dataset"]["needs"], jobs["dataset"].get("with")), ("pin", None))
+        self.assertIn("git push", runs(jobs["pin"]))
 
 
 class VoyagerWorkflowTests(unittest.TestCase):
