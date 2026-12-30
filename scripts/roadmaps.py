@@ -15,8 +15,9 @@ nor does a commit that names no PR, so a declaration none of whose lines is cred
 
 Blaming the library and reading the labels take most of the time and need no dataset, only the commit: the second
 form does both and writes FILE, from which the first credits the declarations in a minute or two (dataset.yml does it on a
-runner of its own while the parts are extracted). A FILE that is missing, broken or of another commit is set aside,
-with a warning, and the first form does it all; a file of the library that FILE lacks is blamed there and then.
+runner of its own while the parts are extracted). A FILE that is missing, broken, of another commit or at odds with
+itself or the history (`read_lines`) is set aside, with a warning, and the first form does it all; a file of the library that
+FILE lacks is blamed there and then.
 FILE is JSON lines: {"spec": "tauceti-roadmap-lines/1", "commit": …, "prs": how many PRs were read, "credits": the
 roadmap (or null) of each commit of main, the newest first}, then one line for each file, {"path": …, "runs":
 [[how many lines, the index in `credits` of the commit that last changed them (or null)], …]}.
@@ -190,21 +191,33 @@ def write_lines(out: Path, source: Path, commit: str, root: str, labels: dict[in
     return n
 
 
-def read_lines(path: Path, commit: str) -> tuple[int, list[str | None], dict[str, list[int | None]]]:
-    """What `write_lines` wrote of ``commit``: how many PRs were read, the credits, and each file's lines. ValueError when
-    the file is not that."""
+def read_lines(path: Path, commit: str, commits: int) -> tuple[int, list[str | None], dict[str, list[int | None]]]:
+    """What `write_lines` wrote of ``commit``, whose main has ``commits`` commits: how many PRs were read, the credits, and
+    each file's lines. ValueError when the file is not that: also when there is not one credit, a roadmap or null, for
+    each commit, or a run has no positive length or an age that is no index of the credits."""
     with path.open(encoding="utf-8") as f:
         head = json.loads(f.readline())
         if not isinstance(head, dict) or head.get("spec") != LINES or head.get("commit") != commit:
             raise ValueError(f"{path} is not the lines of {commit}")
+        credits = head.get("credits")
+        if not isinstance(credits, list) or not all(c is None or (isinstance(c, str) and c) for c in credits):
+            raise ValueError(f"{path}: its credits are not a list of roadmaps")
+        if len(credits) != commits:
+            raise ValueError(f"{path}: {len(credits)} credits for {commits} commits")
+        files = {}
         try:
-            files = {r["path"]: [age for n, age in r["runs"] for _ in range(n)] for r in map(json.loads, f)}
-            return head["prs"], head["credits"], files
+            for r in map(json.loads, f):
+                for n, age in r["runs"]:
+                    # type(), not isinstance(): true is no number here
+                    if type(n) is not int or n <= 0 or not (age is None or (type(age) is int and 0 <= age < commits)):
+                        raise ValueError(f"{path}: a run {[n, age]} in {r['path']}")
+                files[r["path"]] = [age for n, age in r["runs"] for _ in range(n)]
+            return head["prs"], credits, files
         except (KeyError, TypeError) as e:
             raise ValueError(f"{path}: {e!r}") from e
 
 
-def rows(source: Path, commit: str, sources: list[dict], credits: list[str | None], ages: dict[str, int] | None,
+def rows(source: Path, commit: str, sources: list[dict], credits: list[str | None], ages: dict[str, int],
          jobs: int, blamed: dict[str, list[int | None]] | None = None) -> tuple[list[dict], list[str]]:
     """The facet's rows for the declarations ``sources`` places (rows of the facet `source`), and the files git
     could not blame. The files of ``blamed`` are not blamed again."""
@@ -215,8 +228,6 @@ def rows(source: Path, commit: str, sources: list[dict], credits: list[str | Non
     out, unblamed = [], []
     known = ((p, blamed[p]) for p in sorted(by_path.keys() & blamed.keys()))
     rest = sorted(by_path.keys() - blamed.keys())
-    if rest and ages is None:
-        ages = history(source, commit)[0]
     for path, line_ages in chain(known, blames(source, commit, rest, ages, jobs) if rest else ()):
         if line_ages is None:
             unblamed.append(path)
@@ -253,10 +264,11 @@ def run(dataset: Path, source: Path, settings: dict, labels: Callable[[str], dic
     sources = source_rows(dataset, meta)
     out = {"written": False, "declarations": len(sources)}
     commit = meta["library"]["commit"]
-    ages = blamed = None
+    blamed = None
     if lines is not None:
         try:
-            n_prs, credits, blamed = read_lines(lines, commit)
+            ages = history(source, commit)[0]
+            n_prs, credits, blamed = read_lines(lines, commit, len(ages))
         except (OSError, ValueError) as e:
             print(f"::warning::the lines' credits written beforehand could not be used, all is blamed here: {e}")
     if blamed is None:

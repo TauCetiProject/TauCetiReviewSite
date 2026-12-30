@@ -181,6 +181,50 @@ class RunTests(unittest.TestCase):
             self.assertEqual((out["written"], out["rows"]), (True, 3))
             self.assertIn("::warning::", said.getvalue())
 
+    def from_altered_lines(self, name: str, alter) -> tuple[dict, list[dict], str]:
+        """A run from the lines `write_lines` wrote, once ``alter`` has changed their header and their one file's row: what
+        it returns, the facet, and what it printed."""
+        lines = self.tmp / f"{name}.jsonl"
+        roadmaps.write_lines(lines, self.repo, self.head, "Lib", self.labels, 1)
+        head, row = map(json.loads, lines.read_text(encoding="utf-8").splitlines())
+        alter(head, row)
+        lines.write_text(json.dumps(head) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
+        d = self.dataset(name)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            out = roadmaps.run(d, self.repo, {"library": {"repo": "test/lib"}}, labels=lambda repo: self.labels, jobs=1, lines=lines)
+        return out, self.facet(d), said.getvalue()
+
+    #: The facet of the library at its head, however it is made.
+    FACET = [{"decl": "a", "roadmap": "PDE", "lines": [2, 3]}, {"decl": "b", "roadmap": "Yamabe", "lines": [1, 2]},
+             {"decl": "e", "roadmap": "Orbifolds", "lines": [1, 1]}]
+
+    def test_lines_as_written_are_used(self):
+        out, facet, said = self.from_altered_lines("unaltered", lambda head, row: None)
+        self.assertEqual((out["written"], facet, said), (True, self.FACET, ""))
+
+    def test_credits_that_are_not_the_commits_are_set_aside(self):
+        # Of the right commit, with its files' runs, but the credits lost: this wrote a facet of no rows.
+        for k, credits in enumerate(([], ["Orbifolds"], [None] * 9, None, {}, "PDEPD", [1, 2, 3, 4, 5], ["", None, None, None, None])):
+            with self.subTest(credits=credits):
+                out, facet, said = self.from_altered_lines(f"credits-{k}", lambda head, row: head.update(credits=credits))
+                self.assertEqual((out["written"], out["rows"], facet), (True, 3, self.FACET))
+                self.assertIn("::warning::", said)
+
+    def test_an_age_that_is_no_index_of_the_credits_is_set_aside(self):
+        # The history has five commits, the oldest #1's (PDE): -1 credited its lines to it, whoever wrote them.
+        for k, age in enumerate((-1, -5, 5, 1.0, True, "0")):
+            with self.subTest(age=age):
+                out, facet, said = self.from_altered_lines(f"age-{k}", lambda head, row: row.update(runs=[[7, age]]))
+                self.assertEqual((out["written"], out["rows"], facet), (True, 3, self.FACET))
+                self.assertIn("::warning::", said)
+
+    def test_a_run_of_no_positive_length_is_set_aside(self):
+        for k, n in enumerate((0, -2, 1.0, True, "7", None)):
+            with self.subTest(n=n):
+                out, facet, said = self.from_altered_lines(f"length-{k}", lambda head, row: row["runs"].insert(0, [n, 0]))
+                self.assertEqual((out["written"], out["rows"], facet), (True, 3, self.FACET))
+                self.assertIn("::warning::", said)
+
     def test_labels_that_do_not_come_write_nothing(self):
         d = self.dataset("unread")
 
