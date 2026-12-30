@@ -65,10 +65,11 @@ env:
   # How the library is cut and extracted: the same for every part and for the merge, which merges only parts cut and
   # extracted as it would have done it itself. The matrix of `part` has one entry for each of the --parts.
   # Twelve since 2026-12-29, eight before: the extractor cuts the modules, sorted by name, into parts of as many modules
-  # each, whatever they cost, and the slowest part, which the merge waits for, was the fifth in most runs (95 minutes of extraction
-  # where the fastest took 33). Cut in two on one machine, that part's halves took 52% and 41% of its time, and of their
-  # 175,378 declarations 35 changed, in the content hash alone, as the extractor says a cut can (its README; nothing here
-  # reads that hash). More parts take more of the 20 runners the organisation has at once.
+  # each, whatever they cost, and the slowest part, which the merge waits for, was the fifth in most runs (95 minutes of
+  # extraction where the fastest took 33). More parts take more of the 20 runners the organisation has at once. The cut
+  # shows in the dataset a little (the extractor's README): in sixteen parts instead of eight, 6,691 of the 1,506,972
+  # declarations of 58c8fb57844d had another content hash, which nothing here reads, and 11 signatures wrote `Rep` with
+  # its universes or without; all else was the same, byte for byte, but the number of parts in meta.json.
   EXTRACT: --root TauCeti --repo TauCetiProject/TauCeti --parts 12 --no-statements --no-upstream-docs
 
 jobs:
