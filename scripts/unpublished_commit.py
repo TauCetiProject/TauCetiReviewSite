@@ -17,10 +17,13 @@ either side of it are compared, by the meaning hash:
 It waits, as before, while no dataset of a later commit is published, or when GitHub does not answer. A commit that is not
 on the library's main will never be in a dataset, and is refused. A form that came to be refused while it waited is told so
 by the sweep that finds it, once (`told`); evidence-store's sweeps say no refusal, which its author would never learn of.
+What the datasets on either side refused stays refused until the form is edited or the commit has a dataset of its own
+(`compared`): with one of them pruned, those left can agree, and say less of the commit than the two that did not.
 
 Once the record is made, evidence-store reads the issue's comments in the same run, under its own rules for who may set
 which status: so a `/fixed` or `/withdraw` written meanwhile counts then. A record made late supersedes only what its
-reviewer said before it (`as_written`), not a yes they gave while it waited.
+reviewer said before it (`as_written`), not a yes they gave while it waited; and a yes read after a later yes or no of its
+reviewer, which would have superseded it, is not recorded (`answered_since`).
 
 Of those datasets only the rows wanted are read (`Published.keys`): a whole one is some 9 GB unpacked, and a run can want
 several.
@@ -37,6 +40,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
+from evidence_core import records as rec
 from evidence_core.dataset import Dataset, Decl
 from evidence_store import forms, github, intake
 from evidence_store.intake import Context
@@ -54,8 +58,11 @@ WAITS = ("The site has no dataset of the library at `{commit}`, and none of a la
 #: How a reply that refuses a form starts, evidence-store's and ours; and one that says it waits, ours and evidence-store's.
 REFUSES = "Not recorded yet:"
 WAITED = ("The site has no dataset of the library at", "There is no dataset of the library at")
-#: The hidden line that ends a refusal: which text of the issue it answers.
-MARK = re.compile(r"<!-- not-recorded: ([0-9a-f]{12}) -->")
+#: The hidden line that ends a refusal: which text of the issue it answers, and whether the datasets on either side of the
+#: commit made it.
+MARK = re.compile(r"<!-- not-recorded: ([0-9a-f]{12})(; compared)? -->")
+PASSED = ("Not recorded: a later answer of yours on `{name}`, `{id}`, stands in place of this one. If this is still your view, "
+          "give it in a new form.")
 
 
 class Refused(LookupError):
@@ -164,17 +171,22 @@ def published(ctx: Context) -> Published:
 class Reader:
     """`ctx.dataset` for one form's issue: the dataset of the commit it names or, when that has none, the one its record is
     made from instead. Afterwards: `note`, what the reply adds then; `refused`, why it cannot be recorded; `waits`, the
-    commit whose dataset, or a later one, it waits for."""
+    commit whose dataset, or a later one, it waits for (`""`, the latest; None when it does not wait). `compared`: the
+    datasets on either side of the commit refused the form as it is written now, on this run or an earlier one."""
     ctx: Context
     kind: str
     answers: dict
     note: str = ""
     refused: str = ""
-    waits: str = ""
+    waits: str | None = None
+    compared: bool = False
 
     def __call__(self, commit: str) -> Dataset:
         if not commit:
-            return self.ctx.dataset(commit)
+            self.waits = ""
+            ds = self.ctx.dataset(commit)
+            self.waits = None
+            return ds
         commit = commit.lower()
         if not COMMIT.fullmatch(commit):
             self.refused = f"`{commit[:60]}` is not a commit: give its hash, or leave the field empty for the latest dataset"
@@ -190,13 +202,13 @@ class Reader:
         try:
             ds = self.instead(commit, fetched=missing is None)
         except Refused as e:
-            self.waits, self.refused = "", str(e)
+            self.waits, self.refused = None, str(e)
             raise
         except Exception as e:  # GitHub did not answer: the next run asks again
             raise missing from e
         if ds is None:
             raise missing or intake.DatasetMissing(commit)
-        self.waits = ""
+        self.waits = None
         return ds
 
     def instead(self, commit: str, fetched: bool) -> Dataset | None:
@@ -212,6 +224,9 @@ class Reader:
         later = here.keys(after, {name, test} - {""})
         if later.commit.startswith(commit):
             return later  # the commit itself, given by fewer digits than its release has
+        if self.compared:
+            raise Refused(f"there is no dataset of the library at `{commit[:12]}`, and an earlier reply here says why this was not "
+                          "recorded without one. Look at it again, and give a commit that has one, or none for the latest")
         earlier = here.keys(before, {name, test} - {""}) if before else None
 
         def both(n: str) -> tuple[Decl | None, Decl | None]:
@@ -225,6 +240,7 @@ class Reader:
             name = test  # a test is of the two of them: what is said below is of the one that is not the same, if any
         new, old = both(name)
         if new is None and old is None:
+            self.compared = True
             raise Refused(f"there is no dataset of the library at `{commit[:12]}`, and `{name}` is not a declaration in the "
                           f"nearest ones: {self.at(earlier, 'before it')}{self.at(later, 'after it')}".rstrip(", "))
         lead = f"There is no dataset of the library at `{commit[:12]}`, the commit named here, so this "
@@ -240,6 +256,7 @@ class Reader:
             why = (f"the meaning of `{name}` changed between the ones on either side, `{earlier.commit[:12]}` (meaning hash "
                    f"`{old.meaning}`) and `{later.commit[:12]}` (`{new.meaning}`)")
         if self.kind not in OPEN:
+            self.compared = True
             raise Refused(f"there is no dataset of the library at `{commit[:12]}`, and {why}. Look at it again, and give a "
                           "commit that has one, or none for the latest")
         self.note = (f"{lead}is recorded at the {'next' if new else 'last earlier'} commit that has one: "
@@ -256,7 +273,8 @@ def reader(issue: dict, ctx: Context) -> Reader | None:
     kind = forms.kind_of(issue.get("labels", []))
     if kind is None or kind == "status" or issue.get("pull_request"):
         return None
-    return Reader(ctx, kind, forms.parse(kind, issue.get("body") or "", ctx.store.rubric))
+    return Reader(ctx, kind, forms.parse(kind, issue.get("body") or "", ctx.store.rubric),
+                  compared=any(m[2] for m in marks(issue, issue.get("bot_said", []))))
 
 
 def as_written(issue: dict, ctx: Context) -> Context:
@@ -270,15 +288,37 @@ def as_written(issue: dict, ctx: Context) -> Context:
         if not (r.get("kind") == "review" and r.get("verdict") == "accept" and r.get("at", "") >= opened)]))
 
 
-def mark(issue: dict) -> str:
-    """The hidden line of a refusal of the issue as it is written now."""
-    return f"<!-- not-recorded: {hashlib.sha256((issue.get('body') or '').encode()).hexdigest()[:12]} -->"
+def answered_since(r: dict, ctx: Context) -> dict | None:
+    """The latest yes or no that the reviewer of `r`, a yes, gave on its declaration since; None for any other record. Read in
+    the order they were given, that one would have superseded `r`, and a record kept already names none made later."""
+    if (r.get("kind"), r.get("verdict")) != ("review", "accept"):
+        return None
+    return max((x for x in ctx.store.records if x.get("kind") == "review" and x.get("verdict") in ("accept", "problem")
+                and x.get("at", "") >= r["at"] and (x.get("subject") or {}).get("name") == r["subject"]["name"]
+                and rec.same_reviewer(x.get("by", {}), r["by"])), key=lambda x: x.get("at", ""), default=None)
 
 
-def told(issue: dict, said: list[str]) -> bool:
+def version(issue: dict) -> str:
+    """The issue's text as it is written now, by its hash."""
+    return hashlib.sha256((issue.get("body") or "").encode()).hexdigest()[:12]
+
+
+def mark(issue: dict, compared: bool) -> str:
+    """The hidden line (`MARK`) of a refusal of the issue as it is written now."""
+    return f"<!-- not-recorded: {version(issue)}{'; compared' if compared else ''} -->"
+
+
+def marks(issue: dict, said: list[str]) -> list[re.Match]:
+    """Those lines, in the bot's replies `said`, that are of the issue as it is written now."""
+    return [m for text in said for m in MARK.finditer(text) if m[1] == version(issue)]
+
+
+def told(issue: dict, said: list[str], compared: bool) -> bool:
     """Whether the bot's replies on the issue, `said`, oldest first, have refused it as it is written now: one with its mark, or
-    one from before the marks that no reply saying it waits came after."""
-    if any(mark(issue) in text for text in said):
-        return True
+    one from before the marks that no reply saying it waits came after. A refusal that is to stand (`compared`) is told only by
+    a reply that says so."""
+    ours = marks(issue, said)
+    if ours or compared:
+        return any(m[2] or not compared for m in ours)
     last = next((text for text in reversed(said) if text.startswith((REFUSES, *WAITED))), "")
     return last.startswith(REFUSES) and not MARK.search(last)

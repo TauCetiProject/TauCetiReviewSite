@@ -801,22 +801,27 @@ def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Out
     """evidence-store's `process_issue`, saying what an AI agent's yes is now: the review form from an agent
     without its reasons is refused with the approval to give instead, on the bulk issue, and an AI agent's yes is
     recorded with the note on the earlier form. A form about a commit that has no dataset is read at another
-    (unpublished_commit.py), and its reply says at which and why, or why it waits or is refused."""
+    (unpublished_commit.py), and its reply says at which and why, or why it waits or is refused. A yes read after a
+    later answer of its reviewer is not recorded, and its issue is closed."""
     reader, n = unpublished_commit.reader(issue, ctx), issue.get("number")
     if reader is None:
         out, r = THEIR_PROCESS_ISSUE(issue, ctx, announce)
     else:
         # Asked to announce, whatever the run, so that what it would say is known; and then said, or not.
         out, r = THEIR_PROCESS_ISSUE(issue, replace(unpublished_commit.as_written(issue, ctx), dataset=reader), True)
-        if reader.waits:
+        later = unpublished_commit.answered_since(r, ctx) if r in out.records else None
+        if later:
+            out, r = Outcome(replies=[(n, unpublished_commit.PASSED.format(name=r["subject"]["name"], id=later["id"]))],
+                             labels=[(n, [], ["evidence:needs-fix"])], close=[(n, "not planned")]), None
+        elif reader.waits:
             out.replies = [(n, unpublished_commit.WAITS.format(commit=reader.waits[:12]))]
         elif reader.refused:
             out.replies = [(n, f"{unpublished_commit.REFUSES}\n\n- {reader.refused}\n\nEdit the issue to fix it, and it will "
                                "be read again.")]
             out.labels = [(n, ["evidence:needs-fix"], [])]
         # A sweep tells an open issue that it is refused, if it was not told; `process` gives what the bot said on it.
-        tell = not reader.waits and issue.get("state", "open") == "open" and "bot_said" in issue \
-            and not unpublished_commit.told(issue, issue["bot_said"])
+        tell = reader.waits is None and issue.get("state", "open") == "open" and "bot_said" in issue \
+            and not unpublished_commit.told(issue, issue["bot_said"], reader.compared)
         if r is None and not announce and not tell:
             out = Outcome()
     review = forms.kind_of(issue.get("labels", [])) == "review"
@@ -827,8 +832,8 @@ def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Out
             text = text.replace(NEEDS_TEXT, BARE_YES.format(repo=ctx.repo, bulk=bulk_issue()))
         if made and reader and reader.note:
             text += "\n\n" + reader.note
-        if reader and r is None and not reader.waits:
-            text += "\n\n" + unpublished_commit.mark(issue)
+        if reader and r is None and reader.waits is None:
+            text += "\n\n" + unpublished_commit.mark(issue, reader.compared)
         return noted(text, r, ctx.repo) if made else text
 
     out.replies = [(m, say(text) if m == n else text) for m, text in out.replies]

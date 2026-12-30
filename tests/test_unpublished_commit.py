@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from evidence_core import records as rec
-from evidence_core.coverage import Evidence
+from evidence_core.coverage import Evidence, Policy
 from evidence_core.dataset import Dataset
 from evidence_core.store import Store
 from evidence_store import github, intake
@@ -108,7 +108,8 @@ class UnpublishedCommitTests(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def run_intake(self, library: Library, commit: str, *comments: tuple[str, str], kind: str = "problem", announce: bool = True,
-                   fresh: bool = True, said_before: tuple[str, ...] = (), extra: str = "", state: str = "open"):
+                   fresh: bool = True, said_before: tuple[str, ...] = (), extra: str = "", state: str = "open", number: int = 7,
+                   at: str = "2026-12-27T20:00:00Z", who: str = "reporter"):
         if hasattr(unpublished_commit, "_published"):
             unpublished_commit._published.cache_clear()  # each run is a process of its own
         if fresh:  # intake adds to the store's files
@@ -118,12 +119,12 @@ class UnpublishedCommitTests(unittest.TestCase):
         said = {"problem": "### What is wrong\n\nsomething else\n\n### Why\n\nIt is wrong.",
                 "question": "### Question\n\nWhy so?", "review": "### Why\n\nIt is right.",
                 "test": f"### Tested by\n\n{TEST}\n\n### What it checks\n\nValue at zero"}[kind]
-        issue = {"number": 7, "state": state, "labels": [{"name": f"evidence:{kind}"}], "created_at": "2026-12-27T20:00:00Z",
-                 "user": {"login": "reporter", "type": "User"}, "author_association": "CONTRIBUTOR",
+        issue = {"number": number, "state": state, "labels": [{"name": f"evidence:{kind}"}], "created_at": at,
+                 "user": {"login": who, "type": "User"}, "author_association": "CONTRIBUTOR",
                  "body": f"### Declaration\n\n{NAME}\n\n### Commit\n\n{commit}\n\n{said}\n{extra}"}
-        told = [{"id": k, "html_url": f"https://github.com/o/r/issues/7#issuecomment-{k}", "body": text, "user": {"login": who},
+        told = [{"id": k, "html_url": f"https://github.com/o/r/issues/{number}#issuecomment-{k}", "body": text, "user": {"login": login},
                  "author_association": "MEMBER", "created_at": f"2026-12-28T0{k}:00:00Z"}
-                for k, (who, text) in enumerate([*comments, *(("github-actions[bot]", x) for x in said_before)])]
+                for k, (login, text) in enumerate([*comments, *(("github-actions[bot]", x) for x in said_before)])]
         ctx = Context(repo="o/r", store=store, dataset=library.dataset, maintainers=frozenset(["CBirkbeck"]))
         with mock.patch.object(github, "gh_json", library.gh_json), mock.patch.object(github, "gh", library.gh):
             return standard_intake.process(issue, told, ctx, announce)
@@ -247,6 +248,85 @@ class UnpublishedCommitTests(unittest.TestCase):
                 self.assertEqual(yes["id"] in evidence.superseded_by, cancelled)
                 again = self.run_intake(library, MAIN["c"], ("reporter", f"/fixed {FIXED}"), announce=False, fresh=False)
                 self.assertEqual((again.records, again.replies, again.close), ([], [], []))
+
+    def test_a_yes_read_after_a_later_answer_of_its_reviewer_does_not_count(self):
+        library = Library({"b": {NAME: "m1"}, "e": {NAME: "m1"}})
+        fixed = ("reporter", f"/fixed {FIXED}")
+        for name, kind, comments, state, counting in (("a problem", "problem", (), "problem", []),
+                                                      ("a problem, fixed", "problem", (fixed,), "unreviewed", []),
+                                                      ("a yes", "review", (), "covered", ["o/r#9"])):
+            for late in (False, True):
+                with self.subTest(name, late=late):
+                    shutil.rmtree(self.dir / "records")
+                    (self.dir / "records").mkdir()
+
+                    def yes(**kw):  # of the 27th, of a commit passed over
+                        return self.run_intake(library, MAIN["c"], kind="review", announce=False, fresh=False, **kw)
+                    if not late:
+                        self.assertEqual(len(yes().records), 1)
+                    self.run_intake(library, MAIN["e"], *comments, kind=kind, fresh=False, number=9, at="2026-12-27T23:00:00Z")
+                    if late:
+                        out = yes()
+                    evidence = Evidence.resolve(Store.load(self.dir).records, library.dataset(MAIN["e"]))
+                    self.assertEqual(evidence.decl_state(NAME, Policy()), state)
+                    self.assertEqual([r["origin"]["ref"] for r in evidence.counting_accepts(NAME, Policy())], counting)
+                    if late:
+                        self.assertEqual((out.records, out.close, len(out.replies)), ([], [(7, "not planned")], 1))
+                        self.assertIn("a later answer of yours", out.replies[0][1])
+                        again = yes(said_before=(out.replies[0][1],))
+                        self.assertEqual((again.records, again.replies, again.close), ([], [], []))
+                        self.assertEqual(len(yes(number=8, who="someone").records), 1)  # another reviewer's counts
+
+    def test_a_refusal_outlives_the_dataset_it_was_made_by(self):
+        for name, between, kind in (("changed", {NAME: "m2", TEST: "t1"}, "review"), ("not there", {}, "review"),
+                                    ("its test changed", {NAME: "m1", TEST: "t2"}, "test")):
+            for commit in (MAIN["c"], "c" * 7):
+                with self.subTest(name, commit=commit):
+                    same = {NAME: "m1", TEST: "t1"}
+                    library = Library({"a": same, "b": between, "e": same})
+                    out = self.run_intake(library, commit, kind=kind, announce=False)
+                    self.assertEqual((out.records, len(out.replies)), ([], 1))
+                    said = (out.replies[0][1],)
+                    del library.datasets[MAIN["b"]]  # pruned: those on either side now have the same meaning
+                    out = self.run_intake(library, commit, kind=kind, announce=False, said_before=said)
+                    self.assertEqual((out.records, out.replies, out.labels, out.close), ([], [], [], []))
+                    out = self.run_intake(library, commit, kind=kind, said_before=said)  # a comment made on it
+                    self.assertEqual((out.records, out.labels), ([], [(7, ["evidence:needs-fix"], [])]))
+                    said += (out.replies[0][1],)
+                    self.assertEqual(self.run_intake(library, commit, kind=kind, announce=False, said_before=said[1:]).records, [])
+                    # Its author's looking again, or the commit's own dataset, settles it.
+                    out = self.run_intake(library, "", kind=kind, announce=False, said_before=said)
+                    self.assertEqual(out.records[0]["subject"]["commit"], MAIN["e"])
+                    library.datasets = {MAIN["a"]: same, MAIN["c"]: same, MAIN["e"]: same}
+                    out = self.run_intake(library, commit, kind=kind, announce=False, said_before=said)
+                    self.assertEqual(out.records[0]["subject"]["commit"], MAIN["c"])
+
+    def test_a_refusal_to_be_kept_is_told_after_one_that_was_not(self):
+        library = Library({"a": {NAME: "m1"}, "b": {NAME: "m2"}, "e": {NAME: "m1"}})
+        with mock.patch.object(unpublished_commit.Published, "contains", return_value=False):  # not on main yet
+            said = (self.run_intake(library, MAIN["c"], kind="review").replies[0][1],)
+        self.assertIn("is not on the main branch", said[0])
+        out = self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=said)
+        self.assertIn("the meaning of `TauCeti.foo` changed", out.replies[0][1])
+        said += (out.replies[0][1],)
+        self.assertEqual(self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=said).replies, [])
+        del library.datasets[MAIN["b"]]
+        self.assertEqual(self.run_intake(library, MAIN["c"], kind="review", announce=False, said_before=said).records, [])
+
+    def test_a_form_with_no_commit_that_waited_is_told_once_why_it_is_refused(self):
+        library = Library({"e": {}})
+        library.down = True
+        out = self.run_intake(library, "")
+        self.assertEqual((out.records, out.labels, len(out.replies)), ([], [], 1))
+        waits = out.replies[0][1]
+        self.assertNotIn("not-recorded", waits)
+        self.assertEqual(self.run_intake(library, "", announce=False, said_before=(waits,)).replies, [])
+        library.down = False
+        out = self.run_intake(library, "", announce=False, said_before=(waits,))
+        self.assertEqual((out.labels, len(out.replies)), ([(7, ["evidence:needs-fix"], [])], 1))
+        self.assertIn(f"`{NAME}` is not a declaration of the library at `{'e' * 12}`", out.replies[0][1])
+        again = self.run_intake(library, "", announce=False, said_before=(waits, out.replies[0][1]))
+        self.assertEqual((again.replies, again.labels), ([], []))
 
     def test_a_form_that_waited_and_is_refused_is_told_once(self):
         library = Library({"b": {NAME: "m1"}})
