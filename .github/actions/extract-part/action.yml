@@ -54,11 +54,14 @@ runs:
         fi
         for attempt in 1 2 3; do lake exe cache get && break; [ "$attempt" = 3 ] && exit 1; sleep $((attempt * 30)); done
         SEED="$RUNNER_TEMP/shared-cache" bash "$GITHUB_WORKSPACE/scripts/tauceti_cache.sh" .
+        # Lake goes through every module in minutes, even those it has: asked again for those that do not build only
+        # where there can be some.
+        : > "$RUNNER_TEMP/unbuilt.txt"
         if ! lake build --no-build > /dev/null 2>&1; then
           echo "::notice::Not every module is in the cache; building the rest"
           lake build 2>&1 | tail -5 || true
+          { lake build --no-build 2>&1 || true; } | sed -n '/logged failures/,$s/^- //p' > "$RUNNER_TEMP/unbuilt.txt"
         fi
-        { lake build --no-build 2>&1 || true; } | sed -n '/logged failures/,$s/^- //p' > "$RUNNER_TEMP/unbuilt.txt"
         if [ -s "$RUNNER_TEMP/unbuilt.txt" ]; then
           echo "::warning::$(wc -l < "$RUNNER_TEMP/unbuilt.txt") modules do not build at $COMMIT and are left out"
         fi

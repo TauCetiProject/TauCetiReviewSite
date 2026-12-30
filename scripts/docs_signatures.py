@@ -46,7 +46,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_signatures import BLOB, changed as changed_between, normal  # noqa: E402
+from check_signatures import BLOB, changed as changed_between, get, normal, page_pool  # noqa: E402
 from common import header, load_settings  # noqa: E402
 
 FACET = {"name": "docs-signature", "file": "facets/docs-signature.jsonl", "schema": "docs-signature/1",
@@ -241,6 +241,7 @@ def parse(html: str) -> DocsPage:
     p = DocsPage()
     p.feed(html)
     p.close()
+    p.chars = []
     return p
 
 
@@ -249,8 +250,7 @@ def fetch_page(docs: str, module: str, tries: int = 4) -> str | None:
     url = f"{docs}/{module.replace('.', '/')}.html"
     for i in range(tries):
         try:
-            with urllib.request.urlopen(url, timeout=90) as r:
-                return r.read().decode("utf-8")
+            return get(url).decode("utf-8")
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -309,20 +309,24 @@ def jsonl(path: Path):
                 yield json.loads(line)
 
 
+def read_page(fetch, docs: str, module: str) -> DocsPage | None:
+    """A module's page, parsed: None when the docs have no such page."""
+    try:
+        html = fetch(docs, module)
+    except urllib.error.HTTPError as e:  # which does not cross from one process to another
+        raise OSError(f"{e} ({e.url})") from None
+    return None if html is None else parse(html)
+
+
 def read_pages(fetch, docs: str, modules, jobs: int) -> tuple[dict[str, DocsPage], list[str], list[str]]:
     """The pages of ``modules`` in the docs at ``docs``, parsed; the modules they have no page for; those whose
     page did not come."""
     pages: dict[str, DocsPage] = {}
     missing, unread = [], []
-
-    def read(module: str) -> DocsPage | None:
-        html = fetch(docs, module)
-        return None if html is None else parse(html)
-
-    with cf.ThreadPoolExecutor(jobs) as pool:
-        futures = {pool.submit(read, m): m for m in sorted(modules)}
+    with page_pool(jobs, fetch is fetch_page) as pool:
+        futures = {pool.submit(read_page, fetch, docs, m): m for m in sorted(modules)}
         for f in cf.as_completed(futures):
-            m = futures[f]
+            m = futures.pop(f)
             try:
                 p = f.result()
             except Exception:  # noqa: BLE001 -- a page that did not come is counted
@@ -450,7 +454,8 @@ def main(argv: list[str]) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True, type=Path)
     ap.add_argument("--source", type=Path)
-    ap.add_argument("--jobs", type=int, default=16)
+    # Each a process that mostly waits for its page: 32 read 104 pages a second where 16 read 57 (2026-12-29), none refused.
+    ap.add_argument("--jobs", type=int, default=32)
     ap.add_argument("--max-unread", type=int, default=20)
     a = ap.parse_args(argv)
     if not (a.dataset / "meta.json").exists():

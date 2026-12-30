@@ -1,9 +1,14 @@
+import json
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 TEMPLATES = Path(__file__).resolve().parents[1] / ".github" / "ISSUE_TEMPLATE"
 
 
@@ -34,7 +39,8 @@ def asked(wf: dict) -> dict[str, int]:
 
 
 class DatasetWorkflowTests(unittest.TestCase):
-    """dataset.yml: plan, cache, the parts (each on a runner of its own, .github/actions/extract-part), the merge."""
+    """dataset.yml: plan, cache, the parts (each on a runner of its own, .github/actions/extract-part), the merge; or, when
+    a repository variable names our server's runner, the server and the publishing."""
 
     def part_action(self) -> dict:
         return yaml.safe_load((WORKFLOWS.parent / "actions" / "extract-part" / "action.yml").read_text(encoding="utf-8"))
@@ -51,7 +57,7 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertIn("scripts/extractor.py tag", runs(wf["jobs"]["plan"]))  # the release, chosen once
         self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', self.part_runs())  # and installed by its tag
         self.assertIn('scripts/extractor.py install "$EXTRACTOR_TAG"', runs(wf["jobs"]["merge"]))
-        for arg in ("--parts 8", "--no-statements", "--no-upstream-docs"):
+        for arg in ("--parts 12", "--no-statements", "--no-upstream-docs"):
             self.assertIn(arg, wf["env"]["EXTRACT"])
         # The signature, as the docs show it (section variables included), is what a declaration's page shows.
         self.assertNotIn("--no-signatures", wf["env"]["EXTRACT"])
@@ -60,8 +66,10 @@ class DatasetWorkflowTests(unittest.TestCase):
         merge = runs(wf["jobs"]["merge"])
         for arg in ("$EXTRACT", "--skip-modules-file", "--merge-parts"):
             self.assertIn(arg, merge)
-        self.assertIn('gh release create "$TAG"', merge)
-        self.assertIn('gh release upload "$TAG"', merge)  # replacing the dataset of a commit
+        self.assertIn('scripts/publish_dataset.sh release "$RUNNER_TEMP/dataset.tar.gz"', merge)
+        publish = (SCRIPTS / "publish_dataset.sh").read_text(encoding="utf-8")
+        self.assertIn('gh release create "$TAG"', publish)
+        self.assertIn('gh release upload "$TAG"', publish)  # replacing the dataset of a commit
         self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["replace"]["type"], "boolean")
 
     def test_one_part_a_runner_then_one_merge_of_them_all(self):
@@ -81,7 +89,7 @@ class DatasetWorkflowTests(unittest.TestCase):
             self.assertEqual((action["uses"], action["with"]), ("./.github/actions/extract-part",
                                                                  {"part": "${{ matrix.part }}"}))
         self.assertEqual(jobs["again"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.missing.outputs.parts) }}")
-        self.assertEqual(jobs["merge"]["needs"], ["plan", "part", "missing", "again"])
+        self.assertEqual(jobs["merge"]["needs"], ["plan", "part", "missing", "again", "roadmaps"])
         # a part under lake env, the merge without it (it imports nothing); both kept below the runner's memory
         self.assertIn('$timed bash "$GITHUB_WORKSPACE/scripts/guard.sh" -- \\\n  lake env "$EXTRACTOR_BIN" extract $EXTRACT',
                       self.part_runs())
@@ -100,10 +108,110 @@ class DatasetWorkflowTests(unittest.TestCase):
         wf = load("dataset.yml")
         self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["dry_run"]["type"], "boolean")
         self.assertIn('[ "$GITHUB_REF" != "refs/heads/main" ]', runs(wf["jobs"]["plan"]))  # off main, always
-        named = {s.get("name"): s for s in steps(wf["jobs"]["merge"])}
-        self.assertEqual(named["Publish"]["if"], "needs.plan.outputs.dry_run != 'true'")
-        self.assertIn('if [ "$DRY_RUN" = "true" ]', named["The signatures say what the docs say"]["run"])  # no issue
-        self.assertEqual(named["The dataset, as an artifact of the run (a dry run)"]["if"], "needs.plan.outputs.dry_run == 'true'")
+        for job in ("merge", "publish"):
+            named = {s.get("name"): s for s in steps(wf["jobs"][job])}
+            self.assertEqual(named["Publish"]["if"], "needs.plan.outputs.dry_run != 'true'")
+            self.assertIn("scripts/publish_dataset.sh check", named["The signatures say what the docs say"]["run"])
+            self.assertEqual(wf["jobs"][job]["env"]["DRY_RUN"], "${{ needs.plan.outputs.dry_run }}")
+            self.assertEqual(named["The dataset, as an artifact of the run (a dry run)"]["if"], "needs.plan.outputs.dry_run == 'true'")
+
+    def publish(self, *args: str, checks: bool = True, exists: str = "false", released: bool = False, dry_run: str = "false"):
+        """scripts/publish_dataset.sh with stand-ins for `gh` and for the check of the signatures: its exit code, and what
+        `gh` was asked."""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "bin").mkdir()
+            (d / "report.md").write_text("Signatures checked: 3\nAgainst the docs: 2 compared\n", encoding="utf-8")
+            (d / "bin" / "gh").write_text(f'#!/bin/bash\necho "$1 $2" >> {d}/asked\n[ "$2" != view ] || exit {0 if released else 1}\n')
+            (d / "bin" / "python3").write_text(f'#!/bin/bash\n[ "$1" = -c ] && echo o/r && exit 0\nexit {0 if checks else 1}\n')
+            for f in (d / "bin").iterdir():
+                f.chmod(0o755)
+            env = {"PATH": f"{d}/bin:{os.environ['PATH']}", "COMMIT": "a" * 40, "TAG": "dataset-" + "a" * 12, "EXISTS": exists,
+                   "DRY_RUN": dry_run, "EXTRACTOR_TAG": "v0.18.5-lean-v4.38.0-rc2", "GITHUB_REPOSITORY": "o/site",
+                   "GITHUB_STEP_SUMMARY": str(d / "summary")}
+            r = subprocess.run(["bash", str(SCRIPTS / "publish_dataset.sh"), *(a.replace("REPORT", str(d / "report.md")) for a in args)],
+                               env=env, capture_output=True, text=True, cwd=SCRIPTS.parent)
+            asked = (d / "asked").read_text(encoding="utf-8").splitlines() if (d / "asked").exists() else []
+            return r.returncode, asked
+
+    def test_a_dataset_the_check_stops_opens_an_issue_but_in_a_dry_run(self):
+        check = ("check", "dataset", "TauCeti", "REPORT")
+        self.assertEqual(self.publish(*check), (0, []))
+        self.assertEqual(self.publish(*check, checks=False), (1, ["issue create"]))
+        self.assertEqual(self.publish(*check, checks=False, dry_run="true"), (1, []))
+
+    def test_the_release_is_made_replaced_or_left(self):
+        release = ("release", "dataset.tar.gz", "REPORT")
+        self.assertEqual(self.publish(*release), (0, ["release view", "release create"]))
+        self.assertEqual(self.publish(*release, released=True), (0, ["release view"]))  # another run's stands
+        self.assertEqual(self.publish(*release, exists="true"), (0, ["release upload", "release edit"]))
+        self.assertEqual(self.publish(*release, dry_run="true"), (1, []))
+
+    def test_the_server_only_when_a_variable_names_it_and_only_for_main(self):
+        jobs = load("dataset.yml")["jobs"]
+        plan = next(s for s in steps(jobs["plan"]) if s.get("id") == "server")
+        self.assertEqual(plan["env"], {"LABEL": "${{ vars.DATASET_RUNNER }}"})
+        for label, ref, want in (("", "refs/heads/main", ""), ("box", "refs/heads/main", "box"),
+                                 ("box", "refs/heads/other", ""), ("box", "refs/pull/1/merge", "")):
+            with tempfile.NamedTemporaryFile("r", encoding="utf-8") as out:
+                subprocess.run(["bash", "-e", "-c", plan["run"]], check=True, capture_output=True,
+                               env={"PATH": os.environ["PATH"], "LABEL": label, "GITHUB_REF": ref, "GITHUB_OUTPUT": out.name})
+                self.assertEqual(out.read(), f"label={want}\n", (label, ref))
+        server = jobs["server"]
+        self.assertEqual(server["if"], "needs.plan.outputs.done != 'true' && needs.plan.outputs.server != ''")
+        self.assertEqual(server["runs-on"], ["self-hosted", "${{ needs.plan.outputs.server }}"])
+        # Every other job, in every workflow, runs on GitHub's runners.
+        for wf in sorted(WORKFLOWS.glob("*.yml")):
+            for name, job in load(wf.name)["jobs"].items():
+                if (wf.name, name) != ("dataset.yml", "server") and "uses" not in job:
+                    self.assertRegex(job["runs-on"], r"^ubuntu-", (wf.name, name))
+
+    def test_the_runners_guard_takes_only_the_datasets_jobs_of_main(self):
+        repo = "TauCetiProject/TauCetiReviewSite"
+        follow = {"GITHUB_REPOSITORY": repo, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule",
+                  "GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/follow.yml@refs/heads/main"}
+        guard = lambda **env: subprocess.run(["bash", str(SCRIPTS / "runner_guard.sh")], capture_output=True, env={  # noqa: E731
+            "PATH": os.environ["PATH"], "RUNNER_GUARD_KILL": "0", **follow, **env}).returncode
+        self.assertEqual(guard(), 0)
+        self.assertEqual(guard(GITHUB_EVENT_NAME="workflow_dispatch",
+                               GITHUB_WORKFLOW_REF=f"{repo}/.github/workflows/dataset.yml@refs/heads/main"), 0)
+        for env in ({"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_EVENT_NAME": "pull_request_target"},
+                    {"GITHUB_REF": "refs/pull/7/merge"}, {"GITHUB_REPOSITORY": "someone/TauCetiReviewSite"},
+                    {"GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/tests.yml@refs/heads/main"},
+                    {"GITHUB_WORKFLOW_REF": f"{repo}/.github/workflows/follow.yml@refs/pull/7/merge"}):
+            self.assertEqual(guard(**env), 1, env)
+
+    def test_the_server_can_only_read_and_what_it_made_is_checked_elsewhere(self):
+        jobs = load("dataset.yml")["jobs"]
+        self.assertEqual(jobs["server"]["permissions"], {"contents": "read"})
+        checkout = next(s for s in steps(jobs["server"]) if s.get("uses", "").startswith("actions/checkout@"))
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        self.assertNotIn("secrets", json.dumps(jobs["server"]))
+        script = (SCRIPTS / "dataset_server.sh").read_text(encoding="utf-8")
+        for word in ("gh release", "gh issue", "git push", "sudo "):
+            self.assertNotIn(word, script)
+        names = [s.get("name", "") for s in steps(jobs["publish"])]
+        self.assertLess(names.index("The signatures say what the docs say"), names.index("Publish"))
+
+    def test_without_the_servers_dataset_the_parts_run_as_they_do_without_a_server(self):
+        jobs = load("dataset.yml")["jobs"]
+        self.assertTrue(jobs["server"]["continue-on-error"])  # its failure fails no run, and leaves `done` empty
+        self.assertEqual([s.get("id") for s in steps(jobs["server"])][-2:], ["done", None])
+        for name in ("roadmaps", "cache", "part", "missing"):
+            self.assertIn("server", jobs[name]["needs"])
+            self.assertIn("!cancelled()", jobs[name]["if"])  # a server skipped skips nothing
+            self.assertIn("needs.server.outputs.done != 'true'", jobs[name]["if"])
+        self.assertIn("needs.missing.result == 'success'", jobs["merge"]["if"])  # so skipped when `missing` is
+        self.assertEqual(jobs["publish"]["if"], "${{ !cancelled() && needs.server.outputs.done == 'true' }}")
+
+    def test_the_server_extracts_as_the_parts_and_the_merge_do(self):
+        script = (SCRIPTS / "dataset_server.sh").read_text(encoding="utf-8")
+        for arg in ("extract $EXTRACT", '--only-part "$1"', "--merge-parts", "--skip-modules-file", "scripts/tauceti_cache.sh",
+                    'scripts/extractor.py install "$EXTRACTOR_TAG"', "scripts/docs_signatures.py", "scripts/roadmaps.py",
+                    "scripts/example_references.py", "attributes.py"):
+            self.assertIn(arg, script)
+        at = script.index
+        self.assertLess(at("a part failed: no dataset"), at("--merge-parts \"$parts_dir\""))  # every part, or nothing
 
     def test_the_statements_come_from_the_docs_before_the_check_and_the_publishing(self):
         job = load("dataset.yml")["jobs"]["merge"]
@@ -112,7 +220,7 @@ class DatasetWorkflowTests(unittest.TestCase):
         self.assertIn('python3 scripts/docs_signatures.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"',
                       text[at("scripts/docs_signatures.py")])
         self.assertLess(at('"$EXTRACTOR_BIN" extract'), at("scripts/docs_signatures.py"))
-        self.assertLess(at("scripts/docs_signatures.py"), at("scripts/check_signatures.py"))
+        self.assertLess(at("scripts/docs_signatures.py"), at("scripts/publish_dataset.sh check"))
         self.assertLess(at("scripts/docs_signatures.py"), names.index("Publish"))
 
     def test_each_declarations_roadmap_before_the_publishing(self):
@@ -121,13 +229,19 @@ class DatasetWorkflowTests(unittest.TestCase):
         at = lambda command: next(i for i, t in enumerate(text) if command in t)  # noqa: E731
         step = text[at("scripts/roadmaps.py")]
         self.assertIn('python3 scripts/roadmaps.py --dataset "$RUNNER_TEMP/dataset" --source "$RUNNER_TEMP/TauCeti"', step)
-        self.assertLess(at("scripts/check_signatures.py"), at("scripts/roadmaps.py"))
+        self.assertLess(at("scripts/publish_dataset.sh check"), at("scripts/roadmaps.py"))
+        # From the lines credited while the parts were extracted, and without them all the same.
+        credited = load("dataset.yml")["jobs"]["roadmaps"]
+        self.assertIn('scripts/roadmaps.py --write-lines "$RUNNER_TEMP/roadmap-lines.jsonl"', runs(credited))
+        self.assertTrue(credited["continue-on-error"])
+        self.assertIn('--lines "$RUNNER_TEMP/roadmap-lines/roadmap-lines.jsonl"', step)
+        self.assertTrue(next(s for s in steps(job) if (s.get("with") or {}).get("name") == "roadmap-lines")["continue-on-error"])
         self.assertLess(at("scripts/roadmaps.py"), names.index("Publish"))
         self.assertIn("|| echo \"::warning::", step)  # without its roadmaps, a dataset is published all the same
         # git blame reads the library's history: a whole clone, not a blobless or a shallow one.
-        clone = text[at("git clone")]
-        self.assertNotIn("--filter", clone)
-        self.assertNotIn("--depth", clone)
+        for clone in (text[at("git clone")], runs(credited)):
+            self.assertNotIn("--filter", clone)
+            self.assertNotIn("--depth", clone)
 
     def test_the_examples_references_come_from_part_0s_build(self):
         step = next(s for s in self.part_action()["runs"]["steps"] if "scripts/example_references.py" in s.get("run", ""))
