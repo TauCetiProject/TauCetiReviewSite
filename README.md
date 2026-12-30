@@ -56,6 +56,9 @@ one sent on GitHub, which opens as a plain new issue. The Label answers workflow
 from the title and the fields, and has intake read it (`scripts/label_issue.py`; it does the same for an
 AI agent's `evidence-store submit`). On an answer's issue, a comment whose first line is a command
 changes where it stands: `/withdraw`; on a no, `/fixed [commit]`, `/intended`, `/invalid`, `/reopen`.
+An answer about a commit with no dataset (not every commit gets one) is recorded at the first dataset of a
+later commit, and the reply says so; until there is one it waits, and the comments on its issue with it
+(`scripts/unpublished_commit.py`).
 
 **The standard review.** A declaration has one review text, its standard review, which its page shows
 under the question: what it says, its references and tests, and its Lean subtleties, for a
@@ -348,7 +351,8 @@ without the facet, and the Reviewed page has no roadmap filter until the next on
   (the suggestions for the Checks with no tag: the question, the file of answers, and `refresh`, run by hand),
   `standard.py` (the standard review: its three parts, its version, the check an edit must pass, the
   cells of a tick, and which version is current and who approved it), `standard_intake.py` (the bulk
-  issue read our way: approvals, writes, edits and restores) and `evidence_intake.py` (our intake:
+  issue read our way: approvals, writes, edits and restores), `unpublished_commit.py` (which dataset an
+  answer about a commit without one is recorded at) and `evidence_intake.py` (our intake:
   evidence-store's command line, with that reading).
 - `web/`: the front end (`index.html`, `style.css`, `data.js`, `render.js`, `map.js`, `signin.js`,
   `app.js`) and `vendor/` (elkjs, KaTeX, the Atlas's `markdown.js`; see `web/vendor/NOTICE`).

@@ -93,6 +93,7 @@ from evidence_store.intake import Context, Outcome
 
 import pr_links
 import standard
+import unpublished_commit
 from common import from_origin, load_settings, origin_key
 
 OURS = ("Approve", "Write", "Edit", "Restore")
@@ -798,17 +799,27 @@ def bulk_issue() -> int:
 def process_issue(issue: dict, ctx: Context, announce: bool = True) -> tuple[Outcome, dict | None]:
     """evidence-store's `process_issue`, saying what an AI agent's yes is now: the review form from an agent
     without its reasons is refused with the approval to give instead, on the bulk issue, and an AI agent's yes is
-    recorded with the note on the earlier form."""
-    out, r = THEIR_PROCESS_ISSUE(issue, ctx, announce)
+    recorded with the note on the earlier form. A form about a commit that has no dataset is read at another
+    (unpublished_commit.py), and its reply says at which and why, or why it waits or is refused."""
+    reader = unpublished_commit.reader(issue, ctx)
+    out, r = THEIR_PROCESS_ISSUE(issue, replace(ctx, dataset=reader) if reader else ctx, announce)
+    n = issue.get("number")
+    if reader and announce and reader.waits:
+        out.replies = [(n, unpublished_commit.WAITS.format(commit=reader.waits[:12]))]
+    elif reader and announce and reader.refused:
+        out.replies = [(n, f"Not recorded yet:\n\n- {reader.refused}\n\nEdit the issue to fix it, and it will be read again.")]
+        out.labels.append((n, ["evidence:needs-fix"], []))
     review = forms.kind_of(issue.get("labels", [])) == "review"
     made = r is not None and r in out.records
 
     def say(text: str) -> str:
         if review and NEEDS_TEXT in text:
             text = text.replace(NEEDS_TEXT, BARE_YES.format(repo=ctx.repo, bulk=bulk_issue()))
+        if made and reader and reader.note:
+            text += "\n\n" + reader.note
         return noted(text, r, ctx.repo) if made else text
 
-    out.replies = [(n, say(text) if n == issue.get("number") else text) for n, text in out.replies]
+    out.replies = [(m, say(text) if m == n else text) for m, text in out.replies]
     return out, r
 
 
