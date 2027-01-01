@@ -331,7 +331,15 @@ class VoyagerWorkflowTests(unittest.TestCase):
         jobs = load("follow.yml")["jobs"]
         for name in ("named", "prune", "site"):  # a cancelled run stops: no site without its dataset
             self.assertTrue(jobs[name]["if"].startswith("!cancelled()"), name)
-        self.assertIn("needs.dataset.result == 'success' || needs.dataset.result == 'skipped'", jobs["site"]["if"])
+        # by what the dataset workflow says it published, not by its result: a part that ran out of time and was
+        # extracted again leaves the result `cancelled` although the merge published (Follow run 53086150761)
+        self.assertIn("needs.dataset.outputs.published == 'true' || needs.dataset.result == 'skipped'", jobs["site"]["if"])
+        for name in ("named", "prune", "carries"):
+            self.assertIn("needs.dataset.outputs.published == 'true'", jobs[name]["if"], name)
+            self.assertNotIn("needs.dataset.result == 'success'", jobs[name]["if"], name)
+        published = load("dataset.yml")["on"]["workflow_call"]["outputs"]["published"]["value"]
+        for term in ("jobs.plan.outputs.done == 'true'", "jobs.merge.result == 'success'", "jobs.publish.result == 'success'"):
+            self.assertIn(term, published)
         self.assertEqual(named["with"], {"site": False})
         self.assertEqual(named["secrets"], "inherit")
 
