@@ -50,6 +50,14 @@ on:
       commit:
         type: string
         required: false
+    # Whether the commit's dataset is published when this workflow ends: it was already, or `merge` or `publish`
+    # published it now. The caller goes by this and not by the result of the whole workflow, which is not
+    # `success` when a part ran out of time although `again` extracted it and the merge published: on
+    # 2027-01-01 (Follow run 53086150761) part 1 was stopped at its limit, the dataset was published at 12:27,
+    # and Follow skipped the carries, the prune and the site, which stayed on the dataset before.
+    outputs:
+      published:
+        value: ${{ jobs.plan.outputs.done == 'true' || jobs.merge.result == 'success' || jobs.publish.result == 'success' }}
 
 permissions:
   contents: write

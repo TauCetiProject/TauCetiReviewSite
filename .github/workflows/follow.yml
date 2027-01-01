@@ -57,7 +57,7 @@ jobs:
       actions: read  # and this, for the parts that failed (its job `missing`)
   named:
     needs: [pin, dataset]
-    if: "!cancelled() && needs.pin.outputs.moved == 'true' && needs.dataset.result == 'success'"
+    if: "!cancelled() && needs.pin.outputs.moved == 'true' && needs.dataset.outputs.published == 'true'"
     uses: ./.github/workflows/voyager.yml
     with:
       site: false
@@ -68,7 +68,7 @@ jobs:
       id-token: write
   prune:
     needs: [pin, dataset]
-    if: "!cancelled() && needs.dataset.result == 'success'"
+    if: "!cancelled() && needs.dataset.outputs.published == 'true'"
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -83,7 +83,7 @@ jobs:
   # The reviews the bridges carry to the new dataset (evidence-carries.yml), before the site is rebuilt.
   carries:
     needs: [pin, dataset]
-    if: "!cancelled() && needs.dataset.result == 'success'"
+    if: "!cancelled() && needs.dataset.outputs.published == 'true'"
     uses: ./.github/workflows/evidence-carries.yml
     secrets: inherit  # the carrier App's private key
     permissions:
@@ -91,7 +91,7 @@ jobs:
       actions: write  # evidence-carries.yml asks for it; without it GitHub refuses to start the run
   site:
     needs: [pin, dataset, named, carries]
-    if: "!cancelled() && needs.pin.result == 'success' && (needs.dataset.result == 'success' || needs.dataset.result == 'skipped') && (needs.pin.outputs.moved == 'true' || needs.named.outputs.recorded == 'true')"
+    if: "!cancelled() && needs.pin.result == 'success' && (needs.dataset.outputs.published == 'true' || needs.dataset.result == 'skipped') && (needs.pin.outputs.moved == 'true' || needs.named.outputs.recorded == 'true')"
     uses: ./.github/workflows/pages.yml
     permissions:
       contents: read
